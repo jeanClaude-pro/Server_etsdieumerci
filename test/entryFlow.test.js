@@ -74,17 +74,19 @@ test("authenticated entry is saved, searchable, and included in analytics", asyn
   assert.equal(saved.paymentMethod, "transfer");
   assert.equal(saved.amount, 12000 / 2850);
   assert.equal(saved.enteredAmount, 12000);
+  const adminHeaders = { ...headers, Authorization: `Bearer ${sessionToken(adminId)}` };
   for (const search of [saved.entryId, "Alice (shop)", "+243123", "Investissement"]) {
-    const response = await fetch(`${base}/entries?date=2026-09-28&search=${encodeURIComponent(search)}`, { headers });
+    const response = await fetch(`${base}/entries?date=2026-09-28&search=${encodeURIComponent(search)}`, { headers: adminHeaders });
     assert.equal(response.status, 200);
     const history = await response.json();
     assert.equal(history.data[0].entryId, saved.entryId);
     assert.equal(history.summary.totalAmount, saved.amount);
   }
+  // Another day is administrator-only (utils/historyScope.js).
+  assert.equal((await fetch(`${base}/entries?date=2026-09-28`, { headers })).status, 403);
   // Revenue figures are administrator-only on the server, not just hidden.
   const managerAnalytics = await fetch(`${base}/analytics/summary?date=2026-09-28`, { headers });
   assert.equal(managerAnalytics.status, 403);
-  const adminHeaders = { ...headers, Authorization: `Bearer ${sessionToken(adminId)}` };
   const analytics = await (await fetch(`${base}/analytics/summary?date=2026-09-28`, { headers: adminHeaders })).json();
   assert.equal(analytics.data.totalEntries, saved.amount);
   assert.equal(analytics.data.entryCount, 1);

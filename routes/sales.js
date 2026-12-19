@@ -8,12 +8,14 @@ const Customer = require("../models/Customer");
 const Product = require("../models/Product");
 const authMiddleware = require("../middleware/auth");
 const { requirePageAccess } = require("../utils/accessPolicy");
+const { limitHistoryToToday, limitRecordToToday } = require("../utils/historyScope");
 const {
   normalizeExchangeRate,
   normalizeSaleItemPricing,
 } = require("../utils/salePricing");
 const {
   buildTimeframeFilter: buildBusinessTimeframeFilter,
+  currentBusinessDate,
   paginationMetadata,
   parsePagination,
 } = require("../utils/queryHelpers");
@@ -496,7 +498,7 @@ function getTimeframeDescription(query) {
  * Timeframe-based pagination (no numeric pagination)
  * Priority: custom range > specific day > month > year > today (default)
  */
-router.get("/", authMiddleware, requirePageAccess("/sales"), async (req, res) => {
+router.get("/", authMiddleware, requirePageAccess("/sales"), limitHistoryToToday, async (req, res) => {
   try {
     const { 
       customerPhone, 
@@ -762,7 +764,7 @@ router.get("/", authMiddleware, requirePageAccess("/sales"), async (req, res) =>
 });
 
 /** Lightweight receipt-control totals for the complete matching sale period. */
-router.get("/scan-stats", authMiddleware, requirePageAccess("/sales"), async (req, res) => {
+router.get("/scan-stats", authMiddleware, requirePageAccess("/sales"), limitHistoryToToday, async (req, res) => {
   try {
     const match = buildBusinessTimeframeFilter(req.query);
 
@@ -805,14 +807,13 @@ router.get("/scan-stats", authMiddleware, requirePageAccess("/sales"), async (re
 // ==================== ALL OTHER ROUTES REMAIN UNCHANGED ====================
 
 /** ---------- DAILY STATS FIRST (before :id) ---------- **/
-router.get("/stats/daily", authMiddleware, requirePageAccess("/sales"), async (req, res) => {
+router.get("/stats/daily", authMiddleware, requirePageAccess("/sales"), limitHistoryToToday, async (req, res) => {
   try {
     const { date } = req.query;
-    const targetDate = date ? new Date(date) : new Date();
-    const startOfDay = new Date(targetDate);
-    startOfDay.setHours(0, 0, 0, 0);
-    const endOfDay = new Date(targetDate);
-    endOfDay.setHours(23, 59, 59, 999);
+    // Lubumbashi business day, like every other history route.
+    const { createdAt } = buildBusinessTimeframeFilter({ date });
+    const startOfDay = createdAt.$gte;
+    const endOfDay = createdAt.$lte;
 
     const dailySales = await Sale.aggregate([
       {
@@ -845,7 +846,7 @@ router.get("/stats/daily", authMiddleware, requirePageAccess("/sales"), async (r
     .lean();
 
     res.json({
-      date: targetDate.toISOString().split("T")[0],
+      date: date || currentBusinessDate(),
       totalSales: dailySales[0]?.totalSales || 0,
       totalRevenue: dailySales[0]?.totalRevenue || 0,
       totalItems: dailySales[0]?.totalItems || 0,
@@ -1111,7 +1112,7 @@ router.post("/", authMiddleware, requirePageAccess("/"), async (req, res) => {
 // ==================== MODIFIED ENDPOINTS (REMOVE PAGINATION) ====================
 
 /** ---------- GET EXPENSES (TIME FRAME BASED) ---------- **/
-router.get("/expenses/all", authMiddleware, requirePageAccess("/sales"), async (req, res) => {
+router.get("/expenses/all", authMiddleware, requirePageAccess("/sales"), limitHistoryToToday, async (req, res) => {
   try {
     const { 
       status 
@@ -1459,6 +1460,7 @@ router.get(
   authMiddleware,
   receiptTokenLimiter,
   requireReceiptReprintPermission,
+  limitRecordToToday(Sale),
   async (req, res) => {
   try {
     const sale = await Sale.findById(req.params.id)
@@ -1796,7 +1798,7 @@ router.post(
 );
 
 /** ---------- GET BY ID (after other specific routes) ---------- **/
-router.get("/:id", authMiddleware, requirePageAccess("/sales", "/", "/payment-approval", "/payment-verification"), async (req, res) => {
+router.get("/:id", authMiddleware, requirePageAccess("/sales", "/", "/payment-approval", "/payment-verification"), limitRecordToToday(Sale), async (req, res) => {
   try {
     const saleId = req.params.id;
     
@@ -1845,7 +1847,7 @@ router.get("/:id", authMiddleware, requirePageAccess("/sales", "/", "/payment-ap
 });
 
 /** ---------- EDIT SALE (Role-Based Restrictions) ---------- **/
-router.put("/:id", authMiddleware, requirePageAccess("/sales"), async (req, res) => {
+router.put("/:id", authMiddleware, requirePageAccess("/sales"), limitRecordToToday(Sale), async (req, res) => {
   try {
     const { id } = req.params;
     const {
@@ -2244,7 +2246,7 @@ router.put("/:id", authMiddleware, requirePageAccess("/sales"), async (req, res)
 });
 
 /** ---------- MARK RESERVATION AS COMPLETED ---------- **/
-router.patch("/:id/complete", authMiddleware, requirePageAccess("/sales"), async (req, res) => {
+router.patch("/:id/complete", authMiddleware, requirePageAccess("/sales"), limitRecordToToday(Sale), async (req, res) => {
   return res.status(410).json({ error: "Le module Réservation a été supprimé" });
   /* istanbul ignore next -- legacy endpoint intentionally disabled */
   try {
@@ -2287,7 +2289,7 @@ router.patch("/:id/complete", authMiddleware, requirePageAccess("/sales"), async
 });
 
 /** ---------- MARK RESERVATION AS PENDING ---------- **/
-router.patch("/:id/pending", authMiddleware, requirePageAccess("/sales"), async (req, res) => {
+router.patch("/:id/pending", authMiddleware, requirePageAccess("/sales"), limitRecordToToday(Sale), async (req, res) => {
   return res.status(410).json({ error: "Le module Réservation a été supprimé" });
   /* istanbul ignore next -- legacy endpoint intentionally disabled */
   try {
@@ -2331,7 +2333,7 @@ router.patch("/:id/pending", authMiddleware, requirePageAccess("/sales"), async 
 });
 
 /** ---------- VOID/REFUND SALE ---------- **/
-router.patch("/:id/void", authMiddleware, requirePageAccess("/sales"), async (req, res) => {
+router.patch("/:id/void", authMiddleware, requirePageAccess("/sales"), limitRecordToToday(Sale), async (req, res) => {
   try {
     if (req.user.role !== "admin") {
       return res.status(403).json({ error: "Only admins can void sales" });
@@ -2412,7 +2414,7 @@ router.patch("/:id/void", authMiddleware, requirePageAccess("/sales"), async (re
 });
 
 /** ---------- DELETE SALE ---------- **/
-router.delete("/:id", authMiddleware, requirePageAccess("/sales"), async (req, res) => {
+router.delete("/:id", authMiddleware, requirePageAccess("/sales"), limitRecordToToday(Sale), async (req, res) => {
   try {
     if (req.user.role !== "admin") {
       return res.status(403).json({ error: "Only admins can delete sales" });

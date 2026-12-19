@@ -72,6 +72,9 @@ test/                    node:test suites (no database needed)
   `/rate` (exchange rate) is admin **and manager**.
 - Other pages follow the role defaults or the user's custom page permissions (set in Administration).
 - `requirePageAccess(...)` protects each router; refusals are logged with the flag `ACCESS_DENIED`.
+- **Histories** (sales, cash in, cash out): only administrators read another day. For every other role,
+  `utils/historyScope.js` refuses other periods and records created on another day (`403`, code `TODAY_ONLY`),
+  on lists, statistics, single records, receipt reprints and edits. Refusals are written to the audit log.
 - Identity fields (`salesPerson`, `recordedBy`, `validatedBy`) always come from the authenticated user,
   never from the request body.
 - `POST /api/auth/verify-password` re-checks the password before the reports open (wrong password → `422`).

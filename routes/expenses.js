@@ -5,6 +5,7 @@ const Creditor = require("../models/Creditor");
 const mongoose = require("mongoose");
 const authMiddleware = require("../middleware/auth");
 const { requireAdmin, requirePageAccess } = require("../utils/accessPolicy");
+const { limitHistoryToToday, limitRecordToToday } = require("../utils/historyScope");
 const nodemailer = require("nodemailer");
 const { normalizeAmountSnapshot } = require("../utils/salePricing");
 const { calculateValidationRate } = require("../utils/financialCalculations");
@@ -406,7 +407,7 @@ function isAdminUser(user) {
  * Timeframe-based pagination (no numeric pagination)
  * Priority: custom range > specific day > month > year > today (default)
  */
-router.get("/", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), async (req, res) => {
+router.get("/", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitHistoryToToday, async (req, res) => {
   try {
     const { 
       status, 
@@ -686,7 +687,7 @@ router.post("/", authMiddleware, requirePageAccess("/sortie"), async (req, res) 
 });
 
 /** ---------- GET EXPENSE BY ID ---------- **/
-router.get("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), async (req, res) => {
+router.get("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitRecordToToday(Expense), async (req, res) => {
   try {
     const expense = await Expense.findById(req.params.id);
     if (!expense) {
@@ -703,7 +704,7 @@ router.get("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"
 });
 
 /** ---------- VALIDATE EXPENSE ---------- **/
-router.patch("/:id/validate", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), async (req, res) => {
+router.patch("/:id/validate", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitRecordToToday(Expense), async (req, res) => {
   try {
     const { validatedBy, notes } = req.body;
     
@@ -774,7 +775,7 @@ router.patch("/:id/validate", authMiddleware, requirePageAccess("/sortie", "/sor
 });
 
 /** ---------- REJECT EXPENSE ---------- **/
-router.patch("/:id/reject", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), async (req, res) => {
+router.patch("/:id/reject", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitRecordToToday(Expense), async (req, res) => {
   try {
     const { reason, notes } = req.body;
     
@@ -825,7 +826,7 @@ router.patch("/:id/reject", authMiddleware, requirePageAccess("/sortie", "/sorti
 });
 
 /** ---------- UPDATE EXPENSE (ENHANCED FOR ALL STATUSES WITH ADMIN CHECK) ---------- **/
-router.put("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), async (req, res) => {
+router.put("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitRecordToToday(Expense), async (req, res) => {
   try {
     const { reason, recipientName, recipientPhone, amount, paymentMethod, updateReason } = req.body;
 
@@ -954,7 +955,7 @@ router.put("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"
 });
 
 /** ---------- ADMIN DELETE EXPENSE (FOR ANY STATUS) ---------- **/
-router.delete("/:id/admin", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), async (req, res) => {
+router.delete("/:id/admin", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitRecordToToday(Expense), async (req, res) => {
   try {
     // Check if user is admin
     if (!isAdminUser(req.user)) {
@@ -999,7 +1000,7 @@ router.delete("/:id/admin", authMiddleware, requirePageAccess("/sortie", "/sorti
 });
 
 /** ---------- REGULAR DELETE EXPENSE (FOR PENDING ONLY) ---------- **/
-router.delete("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), async (req, res) => {
+router.delete("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitRecordToToday(Expense), async (req, res) => {
   try {
     const expense = await Expense.findById(req.params.id);
     if (!expense) {
@@ -1039,7 +1040,7 @@ router.delete("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehisto
 });
 
 /** ---------- GET EXPENSE STATISTICS WITH TIMEFRAME FILTERING ---------- **/
-router.get("/stats/summary", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), async (req, res) => {
+router.get("/stats/summary", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitHistoryToToday, async (req, res) => {
   try {
     // Build timeframe filter
     let timeframeFilter;
@@ -1163,7 +1164,7 @@ router.get("/stats/summary", authMiddleware, requirePageAccess("/sortie", "/sort
 });
 
 /** ---------- GET EXPENSE HISTORY/AUDIT LOG ---------- **/
-router.get("/:id/history", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), async (req, res) => {
+router.get("/:id/history", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitRecordToToday(Expense), async (req, res) => {
   try {
     const expense = await Expense.findById(req.params.id);
     if (!expense) {
@@ -1201,7 +1202,7 @@ router.get("/:id/history", authMiddleware, requirePageAccess("/sortie", "/sortie
 });
 
 /** ---------- GET EXPENSES BY RECIPIENT ---------- **/
-router.get("/recipient/:phone", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), async (req, res) => {
+router.get("/recipient/:phone", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitHistoryToToday, async (req, res) => {
   try {
     const { phone } = req.params;
     
@@ -1260,7 +1261,7 @@ router.get("/recipient/:phone", authMiddleware, requirePageAccess("/sortie", "/s
 });
 
 /** ---------- GET EXPENSES BY STATUS WITH TIMEFRAME ---------- **/
-router.get("/status/:status", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), async (req, res) => {
+router.get("/status/:status", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitHistoryToToday, async (req, res) => {
   try {
     const { status } = req.params;
     

@@ -5,6 +5,7 @@ const Entry = require("../models/Entry");
 const User = require("../models/User");
 const authMiddleware = require("../middleware/auth");
 const { requirePageAccess } = require("../utils/accessPolicy");
+const { limitHistoryToToday, limitRecordToToday } = require("../utils/historyScope");
 const { normalizeAmountSnapshot } = require("../utils/salePricing");
 const {
   buildTimeframeFilter: buildBusinessTimeframeFilter,
@@ -192,7 +193,7 @@ function normalizeReceivedFrom(receivedFrom) {
  * Timeframe-based pagination (no numeric pagination)
  * Priority: custom range > specific day > month > year > today (default)
  */
-router.get("/", authMiddleware, requirePageAccess("/entry", "/entryhistory"), async (req, res) => {
+router.get("/", authMiddleware, requirePageAccess("/entry", "/entryhistory"), limitHistoryToToday, async (req, res) => {
   try {
     const { 
       category,
@@ -468,7 +469,7 @@ router.post("/", authMiddleware, requirePageAccess("/entry"), async (req, res) =
 });
 
 /** ---------- GET ENTRY BY ID ---------- */
-router.get("/:id", authMiddleware, requirePageAccess("/entry", "/entryhistory"), async (req, res) => {
+router.get("/:id", authMiddleware, requirePageAccess("/entry", "/entryhistory"), limitRecordToToday(Entry), async (req, res) => {
   try {
     const entryId = req.params.id;
     
@@ -492,7 +493,7 @@ router.get("/:id", authMiddleware, requirePageAccess("/entry", "/entryhistory"),
 });
 
 /** ---------- EDIT ENTRY (Admin only) ---------- */
-router.put("/:id", authMiddleware, requirePageAccess("/entry", "/entryhistory"), async (req, res) => {
+router.put("/:id", authMiddleware, requirePageAccess("/entry", "/entryhistory"), limitRecordToToday(Entry), async (req, res) => {
   try {
     // Check if user is admin
     if (req.user.role !== "admin") {
@@ -661,7 +662,7 @@ router.put("/:id", authMiddleware, requirePageAccess("/entry", "/entryhistory"),
 });
 
 /** ---------- DELETE ENTRY (Admin only - soft delete) ---------- */
-router.delete("/:id", authMiddleware, requirePageAccess("/entry", "/entryhistory"), async (req, res) => {
+router.delete("/:id", authMiddleware, requirePageAccess("/entry", "/entryhistory"), limitRecordToToday(Entry), async (req, res) => {
   try {
     // Check if user is admin
     if (req.user.role !== "admin") {
@@ -707,7 +708,7 @@ router.delete("/:id", authMiddleware, requirePageAccess("/entry", "/entryhistory
 });
 
 /** ---------- RESTORE ENTRY (Admin only) ---------- */
-router.patch("/:id/restore", authMiddleware, requirePageAccess("/entry", "/entryhistory"), async (req, res) => {
+router.patch("/:id/restore", authMiddleware, requirePageAccess("/entry", "/entryhistory"), limitRecordToToday(Entry), async (req, res) => {
   try {
     // Check if user is admin
     if (req.user.role !== "admin") {
@@ -753,7 +754,7 @@ router.patch("/:id/restore", authMiddleware, requirePageAccess("/entry", "/entry
 });
 
 /** ---------- DAILY ENTRY STATS (like your sales stats) ---------- */
-router.get("/stats/daily", authMiddleware, requirePageAccess("/entry", "/entryhistory"), async (req, res) => {
+router.get("/stats/daily", authMiddleware, requirePageAccess("/entry", "/entryhistory"), limitHistoryToToday, async (req, res) => {
   try {
     const { date } = req.query;
     const { createdAt } = buildTimeframeFilter({ date });
@@ -821,7 +822,7 @@ router.get("/stats/daily", authMiddleware, requirePageAccess("/entry", "/entryhi
 });
 
 /** ---------- GET ENTRY STATISTICS WITH TIMEFRAME FILTERING ---------- */
-router.get("/stats/summary", authMiddleware, requirePageAccess("/entry", "/entryhistory"), async (req, res) => {
+router.get("/stats/summary", authMiddleware, requirePageAccess("/entry", "/entryhistory"), limitHistoryToToday, async (req, res) => {
   try {
     // Build timeframe filter
     let timeframeFilter;
@@ -966,7 +967,7 @@ router.get("/stats/summary", authMiddleware, requirePageAccess("/entry", "/entry
 });
 
 /** ---------- GET ENTRIES BY CATEGORY WITH TIMEFRAME ---------- */
-router.get("/category/:category", authMiddleware, requirePageAccess("/entry", "/entryhistory"), async (req, res) => {
+router.get("/category/:category", authMiddleware, requirePageAccess("/entry", "/entryhistory"), limitHistoryToToday, async (req, res) => {
   try {
     const { category } = req.params;
     
@@ -1010,7 +1011,7 @@ router.get("/category/:category", authMiddleware, requirePageAccess("/entry", "/
 });
 
 /** ---------- GET ENTRIES BY SOURCE WITH TIMEFRAME ---------- */
-router.get("/source/:source", authMiddleware, requirePageAccess("/entry", "/entryhistory"), async (req, res) => {
+router.get("/source/:source", authMiddleware, requirePageAccess("/entry", "/entryhistory"), limitHistoryToToday, async (req, res) => {
   try {
     const { source } = req.params;
     
@@ -1054,7 +1055,7 @@ router.get("/source/:source", authMiddleware, requirePageAccess("/entry", "/entr
 });
 
 /** ---------- GET ENTRIES BY PAYMENT METHOD WITH TIMEFRAME ---------- */
-router.get("/payment/:method", authMiddleware, requirePageAccess("/entry", "/entryhistory"), async (req, res) => {
+router.get("/payment/:method", authMiddleware, requirePageAccess("/entry", "/entryhistory"), limitHistoryToToday, async (req, res) => {
   try {
     const { method } = req.params;
     
@@ -1098,7 +1099,7 @@ router.get("/payment/:method", authMiddleware, requirePageAccess("/entry", "/ent
 });
 
 /** ---------- GET USER'S ENTRIES WITH TIMEFRAME ---------- */
-router.get("/user/me", authMiddleware, requirePageAccess("/entry", "/entryhistory"), async (req, res) => {
+router.get("/user/me", authMiddleware, requirePageAccess("/entry", "/entryhistory"), limitHistoryToToday, async (req, res) => {
   try {
     // Build timeframe filter
     let timeframeFilter;
@@ -1160,7 +1161,7 @@ router.get("/permissions/me", authMiddleware, requirePageAccess("/entry", "/entr
 });
 
 /** ---------- GET ENTRIES HISTORY/AUDIT LOG ---------- */
-router.get("/:id/history", authMiddleware, requirePageAccess("/entry", "/entryhistory"), async (req, res) => {
+router.get("/:id/history", authMiddleware, requirePageAccess("/entry", "/entryhistory"), limitRecordToToday(Entry), async (req, res) => {
   try {
     const entry = await Entry.findById(req.params.id)
       .populate("editHistory.editedBy", "username email");

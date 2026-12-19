@@ -53,6 +53,7 @@ async function startServer(t, sale) {
 const printableSale = (token, extra = {}) => ({
   _id: new mongoose.Types.ObjectId(SALE_ID),
   type: "sale",
+  createdAt: new Date(),
   status: "completed",
   receiptVerification: { tokenCiphertext: encryptReceiptToken(token) },
   ...extra,
