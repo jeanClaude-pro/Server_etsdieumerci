@@ -7,7 +7,6 @@ const receiptCrypto = require("../utils/receiptTokenCrypto");
 const clientSourcePath = require("./clientSourcePath");
 
 const salesRoutes = fs.readFileSync(path.join(__dirname, "../routes/sales.js"), "utf8");
-const printRoutes = fs.readFileSync(path.join(__dirname, "../routes/print.js"), "utf8");
 const newSalePage = fs.readFileSync(
   clientSourcePath("src/pages/NewSale.tsx"),
   "utf8"
@@ -133,11 +132,8 @@ test("obsolete hashes are bounded and edits reset approval", () => {
   assert.match(salesRoutes, /exitVerification: \{ verified: false, verifiedBy: null, verifiedAt: null \}/);
 });
 
-test("customer receipt and sale stub print the same opaque token", () => {
-  assert.ok((printRoutes.match(/\.qrcode\(receiptData\.qrToken/g) || []).length >= 2);
-  assert.ok((newSalePage.match(/receiptData\.qrDataUrl/g) || []).length >= 2);
-  assert.match(newSalePage, /qrToken: data\.receiptToken/);
-  assert.doesNotMatch(newSalePage, /QRCode\.toDataURL\([^)]*(?:https?:|\/login)/);
-  assert.match(printRoutes, /authorizePrintedReceipt/);
-  assert.match(printRoutes, /timingSafeEqual/);
+test("the sale page prints the token issued by the server, never one of its own", () => {
+  // Rendering (same QR on receipt and stub) is covered by jean-client/test/printing.vitest.test.tsx.
+  assert.match(newSalePage, /receiptToken: data\.receiptToken/);
+  assert.doesNotMatch(newSalePage, /QRCode\.toDataURL|\/print\/(?:receipt|stub)/);
 });

@@ -13,7 +13,7 @@ test("walk-in without a name keeps the historical default label", () => {
   assert.deepEqual(buildWalkInCustomer({ name: "   " }), { name: WALK_IN_DEFAULT_NAME, phone: "", email: "" });
 });
 
-test("walk-in may carry an optional display name", () => {
+test("walk-in customer snapshots preserve the entered display name", () => {
   assert.deepEqual(buildWalkInCustomer({ name: "  Jean   Mukendi " }), { name: "Jean Mukendi", phone: "", email: "" });
 });
 
@@ -34,4 +34,5 @@ test("sale routes still never create or update a Customer for walk-in sales", ()
   assert.match(source, /let newCustomerId = walkIn \? null/);
   assert.equal((source.match(/buildWalkInCustomer\(customer\)/g) || []).length, 2);
   assert.doesNotMatch(source, /name: "Client de passage"/);
+  assert.equal((source.match(/typeof customer\.name !== "string" \|\| !customer\.name\.trim\(\)/g) || []).length, 2);
 });

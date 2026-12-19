@@ -1,4 +1,4 @@
-// Walk-in ("client de passage") sales may carry an optional display name so
+// Walk-in ("client de passage") sales carry a display name so
 // the cashier can personalise the receipt. The name lives only on the sale's
 // customer snapshot: no phone, no email and never a Customer record.
 const WALK_IN_DEFAULT_NAME = "Client de passage";

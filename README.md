@@ -12,7 +12,6 @@ each route verifies the token, the role, the page permission and the data it rec
 
 - Node.js 22 or newer
 - MongoDB 6+ (replica set recommended: sales and stock use transactions)
-- Optional: a USB ESC/POS receipt printer (`escpos`, `escpos-usb`)
 
 ## 2. Install and run
 
@@ -88,6 +87,11 @@ test/                    node:test suites (no database needed)
   - `timeseries` returns zero-filled day / week / month buckets for the trend chart.
 - **Stock** — every change is a `StockMovement`; the dashboard tells, per sold item, the opening stock of the
   period, what came in, what was sold and what remains.
+
+- **Printing** — the server never prints. Every document is printed by the browser, through the printer driver of the
+  cashier's computer (see the client README). `GET /api/sales/:id/receipt-token` authorizes each reprint (session,
+  role, voided or corrected sale, pending edit) and records it in the audit log. `POST /api/print/receipt` and
+  `/api/print/stub` only answer `410`, so that installed copies of the app that are not updated yet print in the browser.
 
 ## 7. Audit trail
 

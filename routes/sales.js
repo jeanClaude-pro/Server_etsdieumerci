@@ -947,7 +947,9 @@ router.post("/", authMiddleware, requirePageAccess("/"), async (req, res) => {
       });
     }
 
-    if (!walkIn && (!customer || !customer.name)) {
+    // Every receipt needs the person's actual name, including walk-in sales.
+    // Walk-ins still require no phone and never create a Customer record.
+    if (!customer || typeof customer.name !== "string" || !customer.name.trim()) {
       return res
         .status(400)
         .json({ error: "Customer name is required" });
@@ -1986,7 +1988,7 @@ router.put("/:id", authMiddleware, requirePageAccess("/sales"), async (req, res)
       });
     }
 
-    if (!walkIn && (!customer || !customer.name)) {
+    if (!customer || typeof customer.name !== "string" || !customer.name.trim()) {
       return res
         .status(400)
         .json({ error: "Customer name is required" });

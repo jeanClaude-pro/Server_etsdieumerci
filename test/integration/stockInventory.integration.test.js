@@ -64,7 +64,7 @@ async function api(method, path, body, role = "admin") {
 
 const sell = (productId, quantity, pricing = { price: 10 }) =>
   api("POST", "/sales", {
-    isWalkIn: true,
+    isWalkIn: true, customer: { name: "Client test" },
     paymentMethod: "cash",
     salesPerson: "admin-it",
     exchangeRate: pricing.exchangeRate,
@@ -195,7 +195,7 @@ test("sales, voids, edits, deletes and corrections all go through the ledger ato
     const sale = await sell(productId, 1);
     assert.equal(sale.status, 201);
     const edited = await api("PUT", `/sales/${sale.body._id}`, {
-      isWalkIn: true, paymentMethod: "cash", reason: "quantité",
+      isWalkIn: true, customer: { name: "Client test" }, paymentMethod: "cash", reason: "quantité",
       items: [{ productId, quantity: 2, price: 10 }],
     });
     assert.equal(edited.status, 200);
@@ -271,7 +271,7 @@ test("multiple-item sales and manager-approved edits keep every product ledger t
   const first = await api("POST", "/products", { name: "Multi A", category: "Test", price: 10, stock: 5 });
   const second = await api("POST", "/products", { name: "Multi B", category: "Test", price: 10, stock: 5 });
   const sale = await api("POST", "/sales", {
-    isWalkIn: true,
+    isWalkIn: true, customer: { name: "Client test" },
     paymentMethod: "cash",
     salesPerson: "admin-it",
     items: [
@@ -284,7 +284,7 @@ test("multiple-item sales and manager-approved edits keep every product ledger t
   assert.equal((await Product.findById(second.body._id).lean()).stock, 2);
 
   const proposed = await api("PUT", `/sales/${sale.body._id}`, {
-    isWalkIn: true,
+    isWalkIn: true, customer: { name: "Client test" },
     paymentMethod: "cash",
     reason: "quantité corrigée",
     items: [

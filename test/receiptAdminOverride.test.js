@@ -20,7 +20,7 @@ test("every authenticated role can reprint without receiving sale mutation right
   assert.match(salesHistoryPage, /const canReprintSale = \(sale: Sale\) => Boolean\(currentUser\)/);
   assert.match(salesHistoryPage, /sale\.saleEditApproval\?\.status !== "pending"/);
   assert.match(salesHistoryPage, /canReprintSale\(sale\) &&[\s\S]*?generateReceiptPDF/);
-  assert.match(salesHistoryPage, /canReprintSale\(sale\) &&[\s\S]*?printESC_POSReceipt/);
+  assert.match(salesHistoryPage, /canReprintSale\(sale\) &&[\s\S]*?printSale\(sale, "receipt"\)/);
   assert.doesNotMatch(salesRoutes.slice(salesRoutes.indexOf("function requireReceiptReprintPermission"), salesRoutes.indexOf("function receiptResult")), /canValidate|canEdit|canVoid|admin-mark-complete/);
 });
 

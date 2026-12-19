@@ -320,7 +320,7 @@ saleSchema.index({ "receiptVerification.invalidatedTokenHashes": 1 }, { sparse: 
 saleSchema.index({ "saleEditApproval.status": 1, "saleEditApproval.requestedAt": -1 });
 
 // Pre-save middleware to calculate item totals (only for sales with items)
-saleSchema.pre("save", function(next) {
+saleSchema.pre("save", function() {
   // Only calculate totals if this is a sale with items
   if (this.type === "sale" && this.items && this.items.length > 0) {
     this.items.forEach(item => {
@@ -330,7 +330,6 @@ saleSchema.pre("save", function(next) {
     });
   }
   
-  next();
 });
 
 module.exports = mongoose.model("Sale", saleSchema);
