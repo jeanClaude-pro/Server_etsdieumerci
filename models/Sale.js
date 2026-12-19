@@ -142,6 +142,11 @@ const saleEditApprovalSchema = new mongoose.Schema(
 );
 
 const saleSchema = new mongoose.Schema({
+  // A client-generated key makes an ambiguous timeout safe to reconcile: the
+  // same financial operation can be submitted again without changing stock twice.
+  clientRequestId: { type: String, default: null },
+  idempotencyFingerprint: { type: String, default: null, select: false },
+  createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
   saleId: {
     type: String,
     required: true,
@@ -318,6 +323,10 @@ saleSchema.index({ customerId: 1, createdAt: -1 });
 saleSchema.index({ "receiptVerification.tokenHash": 1 }, { sparse: true, unique: true });
 saleSchema.index({ "receiptVerification.invalidatedTokenHashes": 1 }, { sparse: true });
 saleSchema.index({ "saleEditApproval.status": 1, "saleEditApproval.requestedAt": -1 });
+saleSchema.index(
+  { createdBy: 1, clientRequestId: 1 },
+  { unique: true, partialFilterExpression: { clientRequestId: { $type: "string" } } }
+);
 
 // Pre-save middleware to calculate item totals (only for sales with items)
 saleSchema.pre("save", function() {

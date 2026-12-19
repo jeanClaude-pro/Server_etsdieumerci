@@ -53,14 +53,52 @@ test.after(async () => {
   if (replSet) await replSet.stop();
 });
 
-async function api(method, path, body, role = "admin") {
+async function api(method, path, body, role = "admin", extraHeaders = {}) {
   const response = await fetch(`${base}${path}`, {
     method,
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${tokens[role]}` },
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${tokens[role]}`, ...extraHeaders },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: response.status, body: await response.json() };
 }
+
+test("replaying an ambiguous sale request returns the original sale and changes stock once", async () => {
+  const created = await api("POST", "/products", {
+    name: "Idempotency fixture", category: "Test", price: 4, stock: 5, unit: "pcs",
+  });
+  assert.equal(created.status, 201);
+  const key = crypto.randomUUID();
+  const body = {
+    isWalkIn: true,
+    customer: { name: "Client idempotent" },
+    paymentMethod: "cash",
+    exchangeRate: 1,
+    items: [{ productId: created.body._id, quantity: 2, price: 4 }],
+  };
+  const first = await api("POST", "/sales", body, "admin", { "X-Idempotency-Key": key });
+  const replay = await api("POST", "/sales", body, "admin", { "X-Idempotency-Key": key });
+
+  assert.equal(first.status, 201);
+  assert.equal(replay.status, 200);
+  assert.equal(replay.body._id, first.body._id);
+  assert.equal(await Sale.countDocuments({ clientRequestId: key }), 1);
+  assert.equal((await Product.findById(created.body._id).lean()).stock, 3);
+  assert.equal(await StockMovement.countDocuments({ sale: first.body._id, type: "sale" }), 1);
+
+  const changed = await api(
+    "POST",
+    "/sales",
+    { ...body, items: [{ productId: created.body._id, quantity: 1, price: 4 }] },
+    "admin",
+    { "X-Idempotency-Key": key },
+  );
+  assert.equal(changed.status, 409);
+  assert.equal((await Product.findById(created.body._id).lean()).stock, 3);
+
+  await Sale.deleteOne({ _id: first.body._id });
+  await StockMovement.deleteMany({ product: created.body._id });
+  await Product.deleteOne({ _id: created.body._id });
+});
 
 const sell = (productId, quantity, pricing = { price: 10 }) =>
   api("POST", "/sales", {

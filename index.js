@@ -41,7 +41,12 @@ if (process.env.JWT_SECRET.length < 32) {
 
 // Middleware
 app.disable("x-powered-by");
-app.set("trust proxy", 1);
+const trustProxyHops = Number(process.env.TRUST_PROXY_HOPS || 1);
+if (!Number.isInteger(trustProxyHops) || trustProxyHops < 0 || trustProxyHops > 10) {
+  console.error("Server configuration error: TRUST_PROXY_HOPS must be an integer from 0 to 10");
+  process.exit(1);
+}
+app.set("trust proxy", trustProxyHops);
 app.use(helmet({ crossOriginResourcePolicy: { policy: "same-site" } }));
 app.use(express.json({ limit: "256kb" }));
 app.use((error, _req, res, next) => {
@@ -64,6 +69,10 @@ const apiLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { message: "Too many requests. Please try again later." },
+  // Health probes contain no business data and have their own tiny client-side
+  // backoff. Keeping them outside the shared-IP budget avoids false outages
+  // for shops behind carrier-grade NAT.
+  skip: (req) => req.path === "/health",
 });
 app.use("/api", apiLimiter);
 // API answers carry live business data: never let a browser or proxy cache them.
@@ -90,7 +99,7 @@ app.use(cors({
     return callback(new Error("Origin not allowed by CORS"));
   },
   methods: ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Authorization", "Content-Type", "Accept", "X-Requested-With"],
+  allowedHeaders: ["Authorization", "Content-Type", "Accept", "X-Requested-With", "X-Idempotency-Key"],
   credentials: false,
   optionsSuccessStatus: 200,
 }));
@@ -101,6 +110,13 @@ app.use((req, res, next) => {
     return res.redirect(308, `https://${req.get("host")}${req.originalUrl}`);
   }
   return res.status(426).json({ message: "HTTPS required" });
+});
+
+// Lightweight, uncached reachability check. A successful response proves that
+// DNS, TLS, CORS, the reverse proxy and this Express process are all reachable.
+app.get("/api/health", (_req, res) => {
+  res.set("Cache-Control", "no-store");
+  return res.status(200).json({ status: "ok" });
 });
 
 // Env variables

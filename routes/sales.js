@@ -1,5 +1,6 @@
 // routes/sales.js
 const express = require("express");
+const crypto = require("node:crypto");
 const { rateLimit } = require("express-rate-limit");
 const router = express.Router();
 const mongoose = require("mongoose");
@@ -85,6 +86,7 @@ function receiptResult(sale, code, message) {
 
 function safeSaleResponse(sale, receiptToken) {
   const value = typeof sale.toObject === "function" ? sale.toObject() : { ...sale };
+  delete value.idempotencyFingerprint;
   if (value.receiptVerification) {
     delete value.receiptVerification.tokenHash;
     delete value.receiptVerification.tokenCiphertext;
@@ -98,6 +100,32 @@ function safeSaleResponse(sale, receiptToken) {
     }
   }
   return receiptToken ? { ...value, receiptToken } : value;
+}
+
+async function findIdempotentSale(userId, clientRequestId) {
+  if (!clientRequestId) return null;
+  return Sale.findOne({ createdBy: userId, clientRequestId })
+    .select("+receiptVerification.tokenCiphertext +idempotencyFingerprint");
+}
+
+function fingerprintRequest(body) {
+  return crypto.createHash("sha256").update(JSON.stringify(body || {})).digest("base64url");
+}
+
+function replaySale(res, sale, fingerprint) {
+  if (!sale.idempotencyFingerprint || sale.idempotencyFingerprint !== fingerprint) {
+    return res.status(409).json({ error: "Idempotency key already used for a different request" });
+  }
+  let receiptToken = null;
+  try {
+    if (sale?.receiptVerification?.tokenCiphertext) {
+      receiptToken = decryptReceiptToken(sale.receiptVerification.tokenCiphertext);
+    }
+  } catch {
+    // The sale remains authoritative even if an old receipt key was rotated.
+  }
+  res.set("Idempotency-Replayed", "true");
+  return res.status(200).json(safeSaleResponse(sale, receiptToken));
 }
 
 function requireReceiptRole(allowedRoles) {
@@ -861,6 +889,14 @@ router.get("/stats/daily", authMiddleware, requirePageAccess("/sales"), limitHis
 /** ---------- CREATE SALE OR EXPENSE ---------- **/
 router.post("/", authMiddleware, requirePageAccess("/"), async (req, res) => {
   try {
+    const clientRequestId = String(req.get("X-Idempotency-Key") || "").trim();
+    if (clientRequestId && !/^[A-Za-z0-9_-]{16,128}$/.test(clientRequestId)) {
+      return res.status(400).json({ error: "Invalid idempotency key" });
+    }
+    const idempotencyFingerprint = clientRequestId ? fingerprintRequest(req.body) : null;
+    const previousSale = await findIdempotentSale(req.user._id, clientRequestId);
+    if (previousSale) return replaySale(res, previousSale, idempotencyFingerprint);
+
     const {
       customer,
       items,
@@ -1034,6 +1070,9 @@ router.post("/", authMiddleware, requirePageAccess("/"), async (req, res) => {
 
     // UPDATED: Include type and reservation fields WITH CORRECT STATUS
     const saleData = {
+      clientRequestId: clientRequestId || null,
+      idempotencyFingerprint,
+      createdBy: req.user._id,
       saleId,
       saleNumber,
       customer: customerData,
@@ -1104,6 +1143,10 @@ router.post("/", authMiddleware, requirePageAccess("/"), async (req, res) => {
     };
     return res.status(201).json(safeSaleResponse(savedSale, receiptToken));
   } catch (error) {
+    if (error?.code === 11000 && req.get("X-Idempotency-Key")) {
+      const existing = await findIdempotentSale(req.user._id, String(req.get("X-Idempotency-Key")).trim());
+      if (existing) return replaySale(res, existing, fingerprintRequest(req.body));
+    }
     console.error("Error creating sale/expense:", error);
     return sendMutationError(res, error, "Failed to create sale/expense");
   }

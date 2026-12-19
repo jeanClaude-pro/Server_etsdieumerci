@@ -5,7 +5,7 @@ const User = require("../models/User");
 const RevokedToken = require("../models/RevokedToken");
 const bcrypt = require("bcryptjs");
 const generateToken = require("../utils/generateToken");
-const { rateLimit } = require("express-rate-limit");
+const { rateLimit, ipKeyGenerator } = require("express-rate-limit");
 const authMiddleware = require("../middleware/auth");
 
 const BCRYPT_ROUNDS = 12;
@@ -19,6 +19,12 @@ const loginLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   skipSuccessfulRequests: true,
+  // Mobile carriers may place many legitimate users behind one CGNAT address.
+  // Isolate failed-login budgets per normalized IP and account identifier.
+  keyGenerator: (req) => {
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "unknown";
+    return `${ipKeyGenerator(req.ip)}:${email.slice(0, 254)}`;
+  },
   message: { message: "Too many login attempts. Please try again later." },
 });
 
