@@ -2,6 +2,10 @@
 // in-memory stand-in for the logout list, so route tests need no database.
 const generateToken = require("../../utils/generateToken");
 const RevokedToken = require("../../models/RevokedToken");
+const PushSubscription = require("../../models/PushSubscription");
+const Notification = require("../../models/Notification");
+const NotificationState = require("../../models/NotificationState");
+const NotificationOutbox = require("../../models/NotificationOutbox");
 
 function tokenFor(id, tokenVersion = 0) {
   return generateToken({ _id: id, tokenVersion });
@@ -13,7 +17,28 @@ function mockSessionStore(t, revokedJtis = new Set()) {
     revokedJtis.add(filter.jti);
     return { acknowledged: true, upsertedCount: 1 };
   });
+  mockNotificationStore(t);
   return revokedJtis;
 }
 
-module.exports = { tokenFor, mockSessionStore };
+// Notification side effects of business routes (outbox writes, device and
+// stream revocation) are recorded in memory instead of reaching a database.
+function mockNotificationStore(t) {
+  const calls = { enqueued: [], revokedDevices: [], deletedNotifications: [] };
+  t.mock.method(NotificationOutbox, "updateOne", async (filter, update) => {
+    calls.enqueued.push({ eventKey: filter.eventKey, ...(update.$setOnInsert || {}) });
+    return { acknowledged: true, upsertedCount: 1 };
+  });
+  t.mock.method(PushSubscription, "updateMany", async (filter) => {
+    calls.revokedDevices.push(filter);
+    return { acknowledged: true, modifiedCount: 0 };
+  });
+  t.mock.method(Notification, "deleteMany", async (filter) => {
+    calls.deletedNotifications.push(filter);
+    return { acknowledged: true, deletedCount: 0 };
+  });
+  t.mock.method(NotificationState, "deleteOne", async () => ({ acknowledged: true, deletedCount: 0 }));
+  return calls;
+}
+
+module.exports = { tokenFor, mockSessionStore, mockNotificationStore };

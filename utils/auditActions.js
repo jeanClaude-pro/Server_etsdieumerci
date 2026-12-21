@@ -70,6 +70,15 @@ const CATALOGUE = [
   ["GET", "/api/analytics/summary", "report.view", "reports"],
   ["GET", "/api/analytics/timeseries", "report.view_trend", "reports"],
   ["GET", "/api/audit", "audit.view", "security"],
+
+  ["PATCH", "/api/notifications/read-all", "notification.read_all", "notifications"],
+  ["PATCH", "/api/notifications/:id/read", "notification.read", "notifications"],
+  ["PATCH", "/api/notifications/:id/unread", "notification.unread", "notifications"],
+  ["DELETE", "/api/notifications/read", "notification.clear_read", "notifications"],
+  ["DELETE", "/api/notifications/:id", "notification.delete", "notifications"],
+  ["PATCH", "/api/notifications/preferences", "notification.preferences", "notifications"],
+  ["POST", "/api/notifications/push/subscribe", "notification.device_subscribe", "notifications"],
+  ["DELETE", "/api/notifications/push/subscribe", "notification.device_unsubscribe", "notifications"],
   ["PATCH", "/api/audit/:id/review", "audit.review", "security"],
 ];
 
@@ -78,6 +87,16 @@ const SENSITIVE_READS = new Set([
   "receipt.token_read",
   "report.view",
   "audit.view",
+]);
+
+// Personal read-state clicks in the notification centre: high volume, no
+// business effect. Not journaled when they succeed (refusals still are).
+const UNJOURNALED_ACTIONS = new Set([
+  "notification.read_all",
+  "notification.read",
+  "notification.unread",
+  "notification.clear_read",
+  "notification.delete",
 ]);
 
 // Actions that destroy, cancel or bypass a control.
@@ -131,6 +150,7 @@ module.exports = {
   DESTRUCTIVE_ACTIONS,
   PRIVILEGE_ACTIONS,
   SENSITIVE_READS,
+  UNJOURNALED_ACTIONS,
   describeRequest,
   normalizeRoute,
   resourceIdOf,

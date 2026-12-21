@@ -61,6 +61,7 @@ utils/
   stockLedger.js         stock movements, opening / closing stock per period
   auditActions.js        catalogue of actions and their category
   auditRules.js          rules that mark an action as suspicious
+  notifications/         registry, service, outbox worker, Web Push, live streams
 test/                    node:test suites (no database needed)
 ```
 
@@ -123,7 +124,50 @@ Entries cannot be edited or deleted through the API (`PUT` / `DELETE` → `405`)
 
 Server messages are sent in French; the client shows them in the user's language (FR / EN).
 
-## 9. Tests
+## 9. Administrator notifications
+
+Only accounts whose **current, server-validated role is `admin`** have notifications. Every route under
+`/api/notifications` requires a session and that role (other roles get `403`, even with a hand-made request).
+
+**Events.** `utils/notifications/registry.js` is the allowlist (type, category, priority, destination, push yes/no,
+deduplication, retention). Business routes only call `enqueueNotification(type, { resourceId, params, actor })`.
+*New sale*, *low stock*, *security alert* and *payment confirmed* are prohibited (also under other names); the
+dashboard stock alerts, the audit log and receipt verification keep working exactly as before.
+
+**Delivery.** The event is written to `notification_outbox` — inside the business transaction when there is one, so
+a rolled-back operation notifies nobody. A MongoDB-backed worker (started with the server, safe with several
+instances) creates one compact document per administrator (`notifications`; the author of the action is not
+notified), sends the live update (`GET /api/notifications/stream`, server-sent events over `fetch`, token in the
+`Authorization` header) and the Web Push messages (VAPID, `web-push`). Failures are retried with exponential
+backoff; a failed notification never fails the business operation. Push texts are generic (no amounts, names or
+customers on the lock screen).
+
+**Storage.** Notifications expire by TTL: unread 90 days after creation, read 30 days after being read; at most
+`NOTIFICATION_MAX_PER_ADMIN` per administrator (expired, then read, then low/normal items are removed first; unread
+high-priority items are kept). Done outbox jobs expire after 24 h, failed ones after 7 days, inactive devices after
+90 days. Notifications are not an audit or financial record.
+
+**Revocation.** Demotion, deactivation or deletion of an administrator removes their devices, closes their live
+streams and deletes their notification history. Logout stops the devices registered by that session; "log out
+everywhere" and session revocation stop all of them.
+
+**Configuration.** See `.env.example`. Generate the VAPID keys once with `node scripts/generate-vapid-keys.js` and
+set `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` (`mailto:` or `https://`) on the server only.
+Without keys the notification centre still works (no device notifications). The server refuses to start if a
+notification setting is invalid.
+
+| Route | Purpose |
+|---|---|
+| `GET /api/notifications` | History: `status`, `category`, `priority`, `from`, `to` (business dates), `cursor`, `limit` (≤ 50) |
+| `GET /api/notifications/unread-count` | `{ unread, rev }` — `rev` only grows; clients ignore older values |
+| `PATCH /api/notifications/read-all`, `PATCH /:id/read`, `PATCH /:id/unread` | Read state |
+| `DELETE /api/notifications/read`, `DELETE /:id` | Delete read ones / one |
+| `GET /api/notifications/:id/target` | Checks that the record still exists (`410 RESOURCE_GONE` otherwise) and returns the in-app route |
+| `GET/PATCH /api/notifications/preferences` | Device alerts: all, high priority only, muted categories |
+| `GET /api/notifications/push/public-key`, `POST/DELETE /api/notifications/push/subscribe` | Web Push devices (only browser push services are accepted) |
+| `GET /api/notifications/stream` | Live updates |
+
+## 10. Tests
 
 ```bash
 npm test                    # unit + architecture tests (in-memory, no MongoDB)

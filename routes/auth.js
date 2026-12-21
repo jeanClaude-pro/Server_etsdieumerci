@@ -3,6 +3,7 @@ const express = require("express");
 const router = express.Router();
 const User = require("../models/User");
 const RevokedToken = require("../models/RevokedToken");
+const { revokeAllDevices, revokeSessionDevices } = require("../utils/notifications/service");
 const bcrypt = require("bcryptjs");
 const generateToken = require("../utils/generateToken");
 const { rateLimit, ipKeyGenerator } = require("express-rate-limit");
@@ -131,6 +132,8 @@ router.post("/logout", sessionLimiter, authMiddleware, async (req, res) => {
       { $setOnInsert: { jti: req.auth.jti, user: req.user._id, reason: "logout", expiresAt } },
       { upsert: true }
     );
+    // This session's devices stop receiving notifications (shared devices).
+    await revokeSessionDevices(req.user._id, req.auth.jti);
     return res.json({ success: true });
   } catch (error) {
     console.error("Logout error:", error?.name || "Error");
@@ -142,6 +145,7 @@ router.post("/logout", sessionLimiter, authMiddleware, async (req, res) => {
 router.post("/logout-all", sessionLimiter, authMiddleware, async (req, res) => {
   try {
     await User.updateOne({ _id: req.user._id }, { $inc: { tokenVersion: 1 } });
+    await revokeAllDevices(req.user._id, "logout_all");
     return res.json({ success: true });
   } catch (error) {
     console.error("Logout-all error:", error?.name || "Error");

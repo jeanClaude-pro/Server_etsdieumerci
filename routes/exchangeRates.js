@@ -1,5 +1,6 @@
 const express = require("express");
 const router = express.Router();
+const { enqueueNotification } = require("../utils/notifications/service");
 const ExchangeRate = require("../models/ExchangeRate");
 const authMiddleware = require("../middleware/auth");
 
@@ -90,6 +91,13 @@ router.post("/", authMiddleware, async (req, res) => {
       summary: { previousRate: previous?.rate || null, newRate: savedRate.rate },
     };
 
+    void enqueueNotification("config.exchange_rate_changed", {
+      resourceId: savedRate._id,
+      occurrence: String(savedRate._id),
+      params: { previousRate: previous?.rate ?? null, newRate: savedRate.rate, actor: req.user.username },
+      actor: req.user._id,
+    });
+
     res.status(201).json({
       message: "Exchange rate updated successfully",
       rate: savedRate
@@ -137,7 +145,16 @@ router.put("/:id", authMiddleware, async (req, res) => {
     res.locals.audit = { previousRate: rateBefore, newRate: existingRate.rate, summary: { previousRate: rateBefore, newRate: existingRate.rate } };
     if (notes !== undefined) existingRate.notes = notes;
 
+    const rateChanged = Number(rateBefore) !== Number(existingRate.rate);
     const updatedRate = await existingRate.save();
+    if (rateChanged) {
+      void enqueueNotification("config.exchange_rate_changed", {
+        resourceId: updatedRate._id,
+        occurrence: String(new Date(updatedRate.updatedAt || Date.now()).getTime()),
+        params: { previousRate: rateBefore, newRate: updatedRate.rate, actor: req.user.username },
+        actor: req.user._id,
+      });
+    }
 
     res.json({
       message: "Exchange rate updated successfully",

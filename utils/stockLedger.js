@@ -2,6 +2,7 @@ const Product = require("../models/Product");
 const StockMovement = require("../models/StockMovement");
 const { BUSINESS_TIMEZONE, businessDateEnd, businessDateStart } = require("./queryHelpers");
 const { unitDimension } = require("./inventoryUnits");
+const { enqueueNotification } = require("./notifications/service");
 
 // ---------------------------------------------------------------------------
 // Movement classes — the single definition shared by the Dashboard and the
@@ -140,7 +141,20 @@ async function applyStockChange({
     saleNumber: sale?.saleNumber ?? null,
     reason,
   });
-  await StockMovement.insertMany(movements, { session });
+  const inserted = (await StockMovement.insertMany(movements, { session })) || [];
+
+  // Available → empty: one administrator alert per transition, written in the
+  // same transaction (a rolled back sale never alerts). A product that stays
+  // at zero, or a low (but non-zero) level, never notifies.
+  if (before.stock > 0 && before.stock + delta <= 0) {
+    const emptying = inserted[inserted.length - 1];
+    await enqueueNotification("inventory.out_of_stock", {
+      resourceId: before._id,
+      occurrence: String(emptying?._id || at.getTime()),
+      params: { productName: before.name },
+      actor: null,
+    }, { session });
+  }
 
   return { ...before, stock: before.stock + delta, lastStockUpdatedAt: at };
 }

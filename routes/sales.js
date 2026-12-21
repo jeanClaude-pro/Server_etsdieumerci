@@ -23,6 +23,7 @@ const {
 const { buildStockAdjustments, totalByProduct } = require("../utils/stockCalculations");
 const { StockChangeError, applyStockChange } = require("../utils/stockLedger");
 const { buildWalkInCustomer } = require("../utils/walkInCustomer");
+const { enqueueNotification } = require("../utils/notifications/service");
 const { buildScanStatsPipeline, RECEIPT_SCANNER_CUTOFF } = require("../utils/scanStats");
 const {
   createReceiptToken,
@@ -65,6 +66,18 @@ function requireReceiptReprintPermission(req, res, next) {
     return res.status(403).json({ message: "Access denied" });
   }
   next();
+}
+
+// A cancelled or superseded receipt shown at the cash desk or the exit is an
+// exceptional discrepancy worth an administrator's attention (one alert per
+// receipt and stage per cooldown window; ordinary pending scans never alert).
+function notifyInvalidReceipt(sale, stage, reason, user) {
+  void enqueueNotification("verification.invalid_receipt", {
+    resourceId: sale._id,
+    occurrence: `${stage}-${reason}`,
+    params: { saleNumber: sale.saleNumber || sale.saleId, stage, reason, actor: user?.username },
+    actor: user?._id,
+  });
 }
 
 function receiptResult(sale, code, message) {
@@ -297,6 +310,11 @@ async function recalculateCustomerStats(customerId, session = null) {
     console.error("Error recalculating customer stats:", error);
     throw error;
   }
+}
+
+// Short reference shown in notifications (never amounts or customer data).
+function saleReference(sale) {
+  return sale?.saleNumber || sale?.saleId || null;
 }
 
 class HttpError extends Error {
@@ -1404,9 +1422,11 @@ router.post(
         return res.status(409).json({ code: "EDIT_PENDING", message: "MODIFICATION EN ATTENTE D'APPROBATION" });
       }
       if (existing.receiptVerification?.invalidatedTokenHashes?.includes(tokenHash)) {
+        notifyInvalidReceipt(existing, "payment", "obsolete", req.user);
         return res.status(410).json({ code: "OBSOLETE", message: "REÇU OBSOLÈTE / INVALIDE" });
       }
       if (["voided", "corrected"].includes(existing.status) || existing.receiptVerification?.invalidatedAt) {
+        notifyInvalidReceipt(existing, "payment", "cancelled", req.user);
         return res.status(410).json({ code: "CANCELLED", message: "REÇU ANNULÉ" });
       }
       if (existing.receiptVerification?.paymentStatus === "approved") {
@@ -1477,9 +1497,11 @@ router.post(
         return res.status(409).json({ code: "EDIT_PENDING", message: "MODIFICATION EN ATTENTE D'APPROBATION" });
       }
       if (sale.receiptVerification?.invalidatedTokenHashes?.includes(tokenHash)) {
+        notifyInvalidReceipt(sale, "exit", "obsolete", req.user);
         return res.status(410).json({ code: "OBSOLETE", message: "REÇU OBSOLÈTE / INVALIDE" });
       }
       if (["voided", "corrected"].includes(sale.status) || sale.receiptVerification?.invalidatedAt) {
+        notifyInvalidReceipt(sale, "exit", "cancelled", req.user);
         return res.status(410).json({ code: "CANCELLED", message: "REÇU ANNULÉ" });
       }
       if (sale.receiptVerification?.paymentStatus === "approved") {
@@ -1655,6 +1677,16 @@ router.post(
         }
       }
 
+      if (modifiedCount > 0) {
+        const firstUpdated = bulkOps[0]?.updateOne?.filter?._id;
+        void enqueueNotification("verification.manual_override", {
+          resourceId: firstUpdated,
+          occurrence: new mongoose.Types.ObjectId().toString(),
+          params: { count: modifiedCount, actor: req.user.username },
+          actor: req.user._id,
+        });
+      }
+
       return res.json({
         selected: uniqueIds.length,
         updated: modifiedCount,
@@ -1720,6 +1752,12 @@ router.post(
           { new: true, runValidators: true }
         );
         if (!rejected) return res.status(409).json({ error: "La demande a déjà été traitée" });
+        void enqueueNotification("sale.edit_rejected", {
+          resourceId: current._id,
+          occurrence: String(current.saleEditApproval._id),
+          params: { saleNumber: saleReference(current), reviewedBy: req.user.username },
+          actor: req.user._id,
+        });
         return res.json({ success: true, message: "Modification rejetée; la vente originale est conservée", data: rejected });
       }
 
@@ -1824,6 +1862,12 @@ router.post(
           { new: true, runValidators: true, session }
         );
         if (!saved) throw new HttpError(409, "La demande a déjà été traitée");
+        await enqueueNotification("sale.edit_approved", {
+          resourceId: current._id,
+          occurrence: String(current.saleEditApproval._id),
+          params: { saleNumber: saleReference(current), reviewedBy: req.user.username },
+          actor: req.user._id,
+        }, { session });
 
         const oldCustomerId = current.customerId ? String(current.customerId) : null;
         const newCustomerId = nextCustomerId ? String(nextCustomerId) : null;
@@ -2145,6 +2189,12 @@ router.put("/:id", authMiddleware, requirePageAccess("/sales"), limitRecordToTod
       if (!queuedSale) {
         return res.status(409).json({ error: "La vente a changé; actualisez puis réessayez" });
       }
+      void enqueueNotification("sale.edit_requested", {
+        resourceId: queuedSale._id,
+        occurrence: String(queuedSale.saleEditApproval?._id || approval.requestedAt.getTime()),
+        params: { saleNumber: saleReference(queuedSale), requestedBy: req.user.username },
+        actor: req.user._id,
+      });
       return res.status(202).json({
         success: true,
         message: "Modification enregistrée — en attente d'approbation administrateur",
@@ -2152,6 +2202,8 @@ router.put("/:id", authMiddleware, requirePageAccess("/sales"), limitRecordToTod
       });
     }
 
+    // Stable across transaction retries: one notification per correction.
+    const correctionId = new mongoose.Types.ObjectId().toString();
     const updatedSale = await runTransaction(async (session) => {
       const currentSale = await Sale.findById(id)
         .select("+receiptVerification.tokenHash +receiptVerification.invalidatedTokenHashes")
@@ -2274,6 +2326,14 @@ router.put("/:id", authMiddleware, requirePageAccess("/sales"), limitRecordToTod
       }
       if (newCustomerIdString) {
         await recalculateCustomerStats(newCustomerIdString, session);
+      }
+      if (currentSale.type === "sale") {
+        await enqueueNotification("sale.corrected", {
+          resourceId: currentSale._id,
+          occurrence: correctionId,
+          params: { saleNumber: saleReference(currentSale), actor: req.user.username },
+          actor: req.user._id,
+        }, { session });
       }
       return savedSale;
     });
@@ -2446,6 +2506,13 @@ router.patch("/:id/void", authMiddleware, requirePageAccess("/sales"), limitReco
     if (sale.customerId && (sale.type === "sale" || sale.type === "reservation")) {
       await recalculateCustomerStats(sale.customerId, session);
     }
+    if (sale.type === "sale") {
+      await enqueueNotification("sale.voided", {
+        resourceId: sale._id,
+        params: { saleNumber: saleReference(sale), actor: req.user.username },
+        actor: req.user._id,
+      }, { session });
+    }
     return updatedSale;
     });
 
@@ -2525,6 +2592,13 @@ router.delete("/:id", authMiddleware, requirePageAccess("/sales"), limitRecordTo
     // Update customer statistics (only for sales and reservations, not expenses)
     if (customerId && (sale.type === "sale" || sale.type === "reservation")) {
       await recalculateCustomerStats(customerId, session);
+    }
+    if (sale.type === "sale") {
+      await enqueueNotification("sale.deleted", {
+        resourceId: sale._id,
+        params: { saleNumber: saleReference(sale), actor: req.user.username },
+        actor: req.user._id,
+      }, { session });
     }
     return (sale.type === "reservation" || sale.type === "sale") &&
       sale.status !== "voided" && sale.items && sale.items.length > 0;

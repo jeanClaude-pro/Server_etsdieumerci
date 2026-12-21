@@ -64,10 +64,15 @@ test("the server contains no printer access: no package, no USB, no ESC/POS", ()
   const lock = JSON.parse(fs.readFileSync(path.join(root, "package-lock.json"), "utf8"));
   assert.deepEqual(Object.keys({ ...manifest.dependencies, ...manifest.devDependencies }).filter((name) => /escpos|usb|printer|serialport/i.test(name)), []);
   assert.deepEqual(Object.keys(lock.packages).filter((name) => /escpos|node_modules\/usb$/i.test(name)), []);
+  // Sub-folders (e.g. utils/notifications) are scanned too.
+  const sourceFiles = (directory) => fs.readdirSync(path.join(root, directory), { withFileTypes: true })
+    .flatMap((entry) => entry.isDirectory()
+      ? sourceFiles(path.join(directory, entry.name))
+      : [path.join(directory, entry.name)]);
   for (const directory of ["routes", "utils", "middleware", "models"]) {
-    for (const file of fs.readdirSync(path.join(root, directory))) {
-      const source = fs.readFileSync(path.join(root, directory, file), "utf8");
-      assert.doesNotMatch(source, /escpos|libusb|require\(["']usb["']\)/i, `${directory}/${file}`);
+    for (const file of sourceFiles(directory)) {
+      const source = fs.readFileSync(path.join(root, file), "utf8");
+      assert.doesNotMatch(source, /escpos|libusb|require\(["']usb["']\)/i, file);
     }
   }
 });

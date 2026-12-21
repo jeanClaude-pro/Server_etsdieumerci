@@ -9,6 +9,7 @@ const { limitHistoryToToday, limitRecordToToday } = require("../utils/historySco
 const nodemailer = require("nodemailer");
 const { normalizeAmountSnapshot } = require("../utils/salePricing");
 const { calculateValidationRate } = require("../utils/financialCalculations");
+const { enqueueNotification } = require("../utils/notifications/service");
 const {
   buildTimeframeFilter: buildBusinessTimeframeFilter,
   paginationMetadata,
@@ -666,6 +667,19 @@ router.post("/", authMiddleware, requirePageAccess("/sortie"), async (req, res) 
           if (!updated) throw Object.assign(new Error("Repayment exceeds the available debt"), { status: 409 });
         }
         [savedExpense] = await Expense.create([expenseData], { session });
+        // Pending (needs approval) or recorded directly by an administrator;
+        // an administrator's repayment is applied at once to the debt.
+        const notification = !autoValidate
+          ? ["expense.approval_requested", { kind: isRepayment ? "repayment" : "expense" }]
+          : isRepayment
+            ? ["debt.repayment_applied", { creditorName: creditor?.name }]
+            : ["expense.recorded", {}];
+        await enqueueNotification(notification[0], {
+          resourceId: isRepayment && autoValidate ? creditor._id : savedExpense._id,
+          occurrence: String(savedExpense._id),
+          params: { ...notification[1], expenseId: savedExpense.expenseId, actor: req.user?.username },
+          actor: actorId,
+        }, { session });
       });
     } finally { await session.endSession(); }
 
@@ -749,6 +763,12 @@ router.patch("/:id/validate", authMiddleware, requirePageAccess("/sortie", "/sor
           if (!creditor) throw Object.assign(new Error("Repayment exceeds the available debt or creditor is inactive"), { status: 409 });
           current.repaymentAppliedAt = now;
           current.repaymentAppliedBy = actorId;
+          await enqueueNotification("debt.repayment_applied", {
+            resourceId: creditor._id,
+            occurrence: String(current._id),
+            params: { creditorName: creditor.name, expenseId: current.expenseId, actor: req.user?.username },
+            actor: actorId,
+          }, { session });
         }
         current.status = "validated";
         current.validatedBy = req.user?.username || String(actorId);
@@ -814,6 +834,13 @@ router.patch("/:id/reject", authMiddleware, requirePageAccess("/sortie", "/sorti
       },
       { new: true, runValidators: true }
     );
+    if (updatedExpense) {
+      void enqueueNotification("expense.rejected", {
+        resourceId: updatedExpense._id,
+        params: { expenseId: updatedExpense.expenseId, actor: req.user?.username },
+        actor: req.user?._id,
+      });
+    }
 
     res.json(updatedExpense);
   } catch (error) {
@@ -936,6 +963,14 @@ router.put("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"
 
     // Send update notification
     sendExpenseUpdateNotification(updatedExpense, req.user?.id || "Unknown", sanitizedUpdateReason);
+    if (updatedExpense) {
+      void enqueueNotification("expense.updated", {
+        resourceId: updatedExpense._id,
+        occurrence: String(new Date(updatedExpense.updatedAt || Date.now()).getTime()),
+        params: { expenseId: updatedExpense.expenseId, actor: req.user?.username },
+        actor: req.user?._id,
+      });
+    }
 
     res.json({
       ...updatedExpense.toObject(),
@@ -984,6 +1019,11 @@ router.delete("/:id/admin", authMiddleware, requirePageAccess("/sortie", "/sorti
 
     // Send deletion notification
     sendExpenseDeletionNotification(deletedExpenseInfo, req.user?.id || "Admin");
+    void enqueueNotification("expense.deleted", {
+      resourceId: expense._id,
+      params: { expenseId: expense.expenseId, actor: req.user?.username },
+      actor: req.user?._id,
+    });
 
     res.json({ 
       success: true,
@@ -1022,6 +1062,11 @@ router.delete("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehisto
     }
 
     await Expense.findByIdAndDelete(req.params.id);
+    void enqueueNotification("expense.deleted", {
+      resourceId: expense._id,
+      params: { expenseId: expense.expenseId, actor: req.user?.username },
+      actor: req.user?._id,
+    });
     res.json({ 
       message: "Expense deleted successfully",
       deletedExpense: {

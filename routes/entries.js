@@ -5,6 +5,7 @@ const Entry = require("../models/Entry");
 const User = require("../models/User");
 const authMiddleware = require("../middleware/auth");
 const { requirePageAccess } = require("../utils/accessPolicy");
+const { enqueueNotification } = require("../utils/notifications/service");
 const { limitHistoryToToday, limitRecordToToday } = require("../utils/historyScope");
 const { normalizeAmountSnapshot } = require("../utils/salePricing");
 const {
@@ -644,6 +645,14 @@ router.put("/:id", authMiddleware, requirePageAccess("/entry", "/entryhistory"),
      .populate("updatedBy", "username")
      .populate("editHistory.editedBy", "username");
 
+    if (updatedEntry) {
+      void enqueueNotification("cash.entry_corrected", {
+        resourceId: updatedEntry._id,
+        occurrence: String(new Date(updatedEntry.updatedAt || Date.now()).getTime()),
+        params: { entryId: updatedEntry.entryId, actor: req.user.username },
+        actor: req.user._id,
+      });
+    }
     res.json({
       message: "Entry updated successfully",
       entry: updatedEntry
@@ -692,6 +701,14 @@ router.delete("/:id", authMiddleware, requirePageAccess("/entry", "/entryhistory
       { new: true }
     );
 
+    if (deletedEntry) {
+      void enqueueNotification("cash.entry_deleted", {
+        resourceId: deletedEntry._id,
+        occurrence: String(new Date(deletedEntry.deletedAt || Date.now()).getTime()),
+        params: { entryId: deletedEntry.entryId, actor: req.user.username },
+        actor: req.user._id,
+      });
+    }
     res.json({ 
       message: "Entry deleted successfully", 
       entry: deletedEntry 
@@ -738,6 +755,14 @@ router.patch("/:id/restore", authMiddleware, requirePageAccess("/entry", "/entry
       { new: true }
     );
 
+    if (restoredEntry) {
+      void enqueueNotification("cash.entry_restored", {
+        resourceId: restoredEntry._id,
+        occurrence: String(Date.now()),
+        params: { entryId: restoredEntry.entryId, actor: req.user.username },
+        actor: req.user._id,
+      });
+    }
     res.json({ 
       message: "Entry restored successfully", 
       entry: restoredEntry 

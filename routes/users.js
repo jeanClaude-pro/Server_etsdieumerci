@@ -6,6 +6,11 @@ const authMiddleware = require("../middleware/auth");
 const { validateObjectIdParam } = require("../middleware/security");
 const { PAGE_ROLES } = require("../utils/accessPolicy");
 const { BCRYPT_ROUNDS } = require("./auth");
+const {
+  enqueueNotification,
+  revokeAllDevices,
+  revokeNotificationAccess,
+} = require("../utils/notifications/service");
 
 const KNOWN_PAGES = new Set(Object.keys(PAGE_ROLES));
 const ACTION_KEY = /^[a-z][a-z0-9_]{1,48}$/;
@@ -30,6 +35,18 @@ router.param("userId", validateObjectIdParam("user ID"));
 
 function isSuperAdmin(user) {
   return Boolean(SUPER_ADMIN_EMAIL && user && user.email === SUPER_ADMIN_EMAIL);
+}
+
+// Account events for the other administrators. The protected account is
+// hidden from them, so changes to it are never announced.
+function notifyAccountEvent(type, target, req, extra = {}) {
+  if (!target || isSuperAdmin(target)) return;
+  void enqueueNotification(type, {
+    resourceId: target._id,
+    occurrence: String(Date.now()),
+    params: { username: target.username, actor: req.user.username, ...extra },
+    actor: req.user._id,
+  });
 }
 
 // Get current user profile
@@ -107,6 +124,7 @@ router.post("/", async (req, res) => {
     const userResponse = await User.findById(newUser._id).select(
       "_id username email role isActive permissions actionPermissions createdAt"
     );
+    notifyAccountEvent("user.created", newUser, req, { role });
     res.status(201).json(userResponse);
   } catch (error) {
     if (error.code === 11000) {
@@ -190,6 +208,13 @@ router.put("/:userId/role", async (req, res) => {
       { new: true }
     ).select("_id username email role isActive");
 
+    if (updated && role !== target.role) {
+      // An administrator who loses the role loses notifications at once:
+      // devices, live streams and notification history.
+      if (target.role === "admin") await revokeNotificationAccess(target._id, "role_changed");
+      notifyAccountEvent("user.role_changed", updated, req, { fromRole: target.role, toRole: role });
+    }
+
     res.json(updated);
   } catch (error) {
     console.error("Users route error:", error?.name || "Error");
@@ -218,6 +243,8 @@ router.put("/:userId/status", async (req, res) => {
     // Deactivation (and reactivation) ends every open session at once.
     user.tokenVersion = (Number(user.tokenVersion) || 0) + 1;
     await user.save();
+    if (!user.isActive) await revokeNotificationAccess(user._id, "deactivated");
+    notifyAccountEvent(user.isActive ? "user.reactivated" : "user.deactivated", user, req);
 
     res.json({
       message: `User ${user.isActive ? "activated" : "deactivated"} successfully`,
@@ -252,6 +279,8 @@ router.delete("/:userId", async (req, res) => {
     }
 
     await User.findByIdAndDelete(req.params.userId);
+    await revokeNotificationAccess(target._id, "deleted");
+    notifyAccountEvent("user.deleted", target, req);
     res.json({ message: "User deleted successfully" });
   } catch (error) {
     console.error("Users route error:", error?.name || "Error");
@@ -378,6 +407,7 @@ router.post("/:userId/revoke-sessions", async (req, res) => {
       return res.status(403).json({ message: "Action non autorisée sur ce compte" });
     }
     await User.updateOne({ _id: target._id }, { $inc: { tokenVersion: 1 } });
+    await revokeAllDevices(target._id, "sessions_revoked");
     res.locals.audit = { resourceId: target._id.toString(), summary: { target: target.email } };
     return res.json({ success: true });
   } catch (error) {

@@ -1,7 +1,7 @@
 // Records user actions in the audit journal once the response is sent.
 // Never blocks, slows or fails the request it observes.
 const AuditLog = require("../models/AuditLog");
-const { SENSITIVE_READS, describeRequest, resourceIdOf } = require("../utils/auditActions");
+const { SENSITIVE_READS, UNJOURNALED_ACTIONS, describeRequest, resourceIdOf } = require("../utils/auditActions");
 const { evaluateAuditFlags } = require("../utils/auditRules");
 
 const SECRET_KEY = /pass(word)?|token|secret|cipher|hash|authorization|signature/i;
@@ -54,7 +54,7 @@ function clientIp(req) {
 
 function shouldRecord(method, outcome, action) {
   if (method === "OPTIONS" || method === "HEAD") return false;
-  if (method !== "GET") return true;
+  if (method !== "GET") return outcome !== "success" || !UNJOURNALED_ACTIONS.has(action);
   return outcome === "denied" || SENSITIVE_READS.has(action);
 }
 

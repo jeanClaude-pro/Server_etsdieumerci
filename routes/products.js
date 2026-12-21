@@ -23,6 +23,7 @@ const {
   seriesGranularity,
 } = require("../utils/stockLedger");
 const { isTransactionUnsupported, runTransaction } = require("../utils/transaction");
+const { enqueueNotification } = require("../utils/notifications/service");
 
 function parseMoney(value, fieldName) {
   if (value === undefined || value === null || value === "") return 0;
@@ -331,6 +332,7 @@ router.post("/:id/stock-movements", authMiddleware, isAdmin, async (req, res) =>
     }
 
     let stockBefore = null;
+    const occurrence = new mongoose.Types.ObjectId().toString();
     const product = await runTransaction(async (session) => {
       const changed = await applyStockChange({
         productId: req.params.id,
@@ -341,6 +343,15 @@ router.post("/:id/stock-movements", authMiddleware, isAdmin, async (req, res) =>
         reason: reason || (type === "restock" ? "Réapprovisionnement" : ""),
       });
       stockBefore = changed.stock - quantity;
+      // Manual corrections are reported; ordinary restocks are not.
+      if (type === "adjustment") {
+        await enqueueNotification("inventory.stock_adjusted", {
+          resourceId: changed._id,
+          occurrence,
+          params: { productName: changed.name, actor: req.user.username },
+          actor: req.user._id,
+        }, { session });
+      }
       return Product.findById(req.params.id).session(session);
     });
     res.locals.audit = {
@@ -388,6 +399,7 @@ router.put("/:id", authMiddleware, isAdmin, async (req, res) => {
 
     const nextStock = stock === undefined ? undefined : parseStockQuantity(stock);
     let auditBefore = null;
+    const occurrence = new mongoose.Types.ObjectId().toString();
 
     const updatedProduct = await runTransaction(async (session) => {
       const current = await Product.findById(req.params.id).session(session).lean();
@@ -425,6 +437,27 @@ router.put("/:id", authMiddleware, isAdmin, async (req, res) => {
           user: req.user,
           reason: String(stockReason || "").trim().slice(0, 300) || "Correction depuis la fiche article",
         });
+        await enqueueNotification("inventory.stock_adjusted", {
+          resourceId: current._id,
+          occurrence,
+          params: { productName: updateData.name || current.name, actor: req.user.username },
+          actor: req.user._id,
+        }, { session });
+      }
+
+      // Deactivation removes the product from the till; reactivation is
+      // informational only.
+      if (status !== undefined && String(status) !== String(current.status)) {
+        const deactivated = current.status === "active" && status !== "active";
+        const reactivated = current.status !== "active" && status === "active";
+        if (deactivated || reactivated) {
+          await enqueueNotification(deactivated ? "inventory.product_deactivated" : "inventory.product_reactivated", {
+            resourceId: current._id,
+            occurrence,
+            params: { productName: updateData.name || current.name, actor: req.user.username },
+            actor: req.user._id,
+          }, { session });
+        }
       }
 
       auditBefore = current;

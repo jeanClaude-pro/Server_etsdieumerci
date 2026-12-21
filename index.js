@@ -16,9 +16,16 @@ const { rateLimit } = require("express-rate-limit");
 const { preventNoSqlInjection } = require("./middleware/security");
 const auditTrail = require("./middleware/auditTrail");
 const { validateReceiptTokenConfiguration } = require("./utils/receiptTokenCrypto");
+const { notificationConfig } = require("./utils/notifications/config");
 
 try {
   validateReceiptTokenConfiguration();
+  // Notification settings (retention, limits, VAPID keys) are checked now so
+  // a bad value stops the start instead of failing later in the background.
+  const notifications = notificationConfig();
+  if (notifications.enabled && !notifications.push.enabled) {
+    console.warn("Notifications: Web Push is not configured (VAPID keys missing); in-app notifications only.");
+  }
 } catch (error) {
   console.error(`Server configuration error: ${error.message}`);
   process.exit(1);
@@ -163,6 +170,7 @@ app.use("/api/analytics", require("./routes/analytics"));
 app.use("/api/creditors", require("./routes/creditors"));
 app.use("/api/dashboard", require("./routes/dashboard"));
 app.use("/api/audit", require("./routes/audit"));
+app.use("/api/notifications", require("./routes/notifications"));
 // Health check (says nothing about the software behind it).
 app.get("/", (_req, res) => {
   res.type("text/plain").send("OK");
@@ -184,9 +192,32 @@ mongoose
   .connect(MONGO_URI)
   .then(() => {
     console.info("Connected to MongoDB");
-    app.listen(PORT, () => {
+    const server = app.listen(PORT, () => {
       console.info(`Server listening on port ${PORT}`);
     });
+
+    // Notification delivery runs in the background, after each business
+    // response; it never blocks or fails a request.
+    const { createWorker } = require("./utils/notifications/worker");
+    const { startRelay } = require("./utils/notifications/relay");
+    const notificationHub = require("./utils/notifications/hub");
+    const notificationWorker = notificationConfig().enabled ? createWorker() : null;
+    const notificationRelay = notificationConfig().enabled ? startRelay() : null;
+    notificationWorker?.start();
+
+    let shuttingDown = false;
+    const shutdown = async (signal) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      console.info(`${signal} received: shutting down`);
+      notificationHub.closeAll("shutdown");
+      server.close();
+      await Promise.allSettled([notificationWorker?.stop(), notificationRelay?.stop()]);
+      await mongoose.disconnect().catch(() => {});
+      process.exit(0);
+    };
+    process.once("SIGTERM", () => void shutdown("SIGTERM"));
+    process.once("SIGINT", () => void shutdown("SIGINT"));
     // Start the stock ledger for products it does not cover yet (first run
     // after deployment, or products inserted directly into the database).
     // Idempotent, never changes a stock value, and does not delay startup.

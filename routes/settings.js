@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 const ShopSettings = require("../models/ShopSettings");
 const authMiddleware = require("../middleware/auth");
+const { enqueueNotification } = require("../utils/notifications/service");
 
 router.use(authMiddleware);
 
@@ -41,6 +42,12 @@ router.put("/receipt", async (req, res) => {
     if (receiptFooter !== undefined) settings.receiptFooter = receiptFooter;
 
     await settings.save();
+    void enqueueNotification("config.receipt_settings_changed", {
+      resourceId: settings._id,
+      occurrence: String(Date.now()),
+      params: { actor: req.user.username },
+      actor: req.user._id,
+    });
     res.json(settings);
   } catch (error) {
     console.error(error);

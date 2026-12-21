@@ -5,6 +5,7 @@ const Creditor = require("../models/Creditor");
 const Loan = require("../models/Loan");
 const Expense = require("../models/Expense");
 const { normalizeAmountSnapshot } = require("../utils/salePricing");
+const { enqueueNotification } = require("../utils/notifications/service");
 
 const router = express.Router();
 const adminOnly = (req, res, next) => {
@@ -32,6 +33,11 @@ router.post("/", async (req, res) => {
   const name = clean(req.body.name);
   if (!name || !["person", "bank", "company"].includes(req.body.type)) return res.status(400).json({ error: "Valid name and type are required" });
   const creditor = await Creditor.create({ name, type: req.body.type, phone: clean(req.body.phone), address: clean(req.body.address), createdBy: req.user._id || req.user.id });
+  void enqueueNotification("debt.creditor_created", {
+    resourceId: creditor._id,
+    params: { creditorName: creditor.name, actor: req.user.username },
+    actor: req.user._id,
+  });
   res.status(201).json(creditor);
 });
 
@@ -46,6 +52,11 @@ router.put("/:id", async (req, res) => {
 router.patch("/:id/archive", async (req, res) => {
   const creditor = await Creditor.findByIdAndUpdate(req.params.id, { isActive: false, updatedBy: req.user._id || req.user.id }, { new: true });
   if (!creditor) return res.status(404).json({ error: "Creditor not found" });
+  void enqueueNotification("debt.creditor_archived", {
+    resourceId: creditor._id,
+    params: { creditorName: creditor.name, actor: req.user.username },
+    actor: req.user._id,
+  });
   res.json(creditor);
 });
 
@@ -61,6 +72,12 @@ router.post("/:id/loans", async (req, res) => {
       const creditor = await Creditor.findOneAndUpdate({ _id: req.params.id, isActive: true }, { $inc: { totalBorrowed: snapshot.amountUSD, remainingBalance: snapshot.amountUSD }, $set: { updatedBy: req.user._id || req.user.id } }, { new: true, session });
       if (!creditor) throw Object.assign(new Error("Active creditor not found"), { status: 404 });
       [loan] = await Loan.create([{ creditorId: creditor._id, ...snapshot, borrowedAt, reference: clean(req.body.reference), note: clean(req.body.note), createdBy: req.user._id || req.user.id }], { session });
+      await enqueueNotification("debt.recorded", {
+        resourceId: creditor._id,
+        occurrence: String(loan._id),
+        params: { creditorName: creditor.name, actor: req.user.username },
+        actor: req.user._id,
+      }, { session });
     });
     res.status(201).json(loan);
   } catch (error) { res.status(error.status || 500).json({ error: error.status ? error.message : "Failed to record loan" }); }
