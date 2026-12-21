@@ -3,6 +3,65 @@ const router = express.Router();
 const { enqueueNotification } = require("../utils/notifications/service");
 const ExchangeRate = require("../models/ExchangeRate");
 const authMiddleware = require("../middleware/auth");
+const { requireAdminApproval } = require("../utils/changeRequests");
+
+// ==================== ADMINISTRATOR APPROVAL ====================
+// A manager may propose a new rate, a correction or a deactivation; the rate
+// in force only changes once an administrator approves it.
+const RATE_PAGES = ["/rate"];
+const canProposeRate = (user) => user?.role === "admin" || user?.role === "manager";
+const validRate = (value) => Number.isFinite(Number(value)) && Number(value) > 0;
+const rateView = (rate) => (rate ? { rate: rate.rate, notes: rate.notes || "", isActive: rate.isActive !== false } : null);
+
+const rateApproval = {
+  create: {
+    resourceType: "exchangeRate",
+    pages: RATE_PAGES,
+    async prepare(req) {
+      if (!canProposeRate(req.user)) return { status: 403, error: "Only admins and managers can set exchange rates" };
+      const { rate, notes } = req.body || {};
+      if (!validRate(rate)) return { status: 400, error: "Valid exchange rate is required" };
+      const current = await ExchangeRate.findOne({ isActive: true }).sort({ effectiveFrom: -1 }).lean();
+      return {
+        reference: String(Number(rate)),
+        before: rateView(current),
+        after: { rate: Number(rate), notes: String(notes || "").slice(0, 500), isActive: true },
+        reason: notes,
+      };
+    },
+  },
+  update: {
+    resourceType: "exchangeRate",
+    pages: RATE_PAGES,
+    async prepare(req) {
+      if (!canProposeRate(req.user)) return { status: 403, error: "Only admins and managers can update exchange rates" };
+      const { rate, notes } = req.body || {};
+      if (rate !== undefined && rate !== null && rate !== "" && !validRate(rate)) {
+        return { status: 400, error: "Valid exchange rate is required" };
+      }
+      const existing = await ExchangeRate.findById(req.params.id).lean();
+      if (!existing) return { status: 404, error: "Exchange rate not found" };
+      return {
+        resourceId: existing._id,
+        reference: String(existing.rate),
+        before: rateView(existing),
+        after: { rate: rate ? Number(rate) : existing.rate, notes: notes !== undefined ? String(notes).slice(0, 500) : existing.notes || "", isActive: existing.isActive !== false },
+        reason: notes,
+      };
+    },
+  },
+  deactivate: {
+    resourceType: "exchangeRate",
+    pages: RATE_PAGES,
+    async prepare(req) {
+      if (!canProposeRate(req.user)) return { status: 403, error: "Only admins and managers can deactivate exchange rates" };
+      const existing = await ExchangeRate.findById(req.params.id).lean();
+      if (!existing) return { status: 404, error: "Exchange rate not found" };
+      if (!existing.isActive) return { status: 400, error: "Exchange rate is already inactive" };
+      return { resourceId: existing._id, reference: String(existing.rate), before: rateView(existing), after: { ...rateView(existing), isActive: false } };
+    },
+  },
+};
 
 // GET current active exchange rate
 router.get("/current", authMiddleware, async (req, res) => {
@@ -51,7 +110,7 @@ router.get("/history", authMiddleware, async (req, res) => {
 });
 
 // CREATE new exchange rate (Admin only)
-router.post("/", authMiddleware, async (req, res) => {
+router.post("/", authMiddleware, ...requireAdminApproval("rate.create", rateApproval.create, async (req, res) => {
   try {
     // Check if user is admin
     if (req.user.role !== "admin" && req.user.role !== "manager") {
@@ -112,10 +171,10 @@ router.post("/", authMiddleware, async (req, res) => {
     
     res.status(500).json({ error: "Failed to update exchange rate" });
   }
-});
+}));
 
 // UPDATE exchange rate (Admin only)
-router.put("/:id", authMiddleware, async (req, res) => {
+router.put("/:id", authMiddleware, ...requireAdminApproval("rate.update", rateApproval.update, async (req, res) => {
   try {
     // Check if user is admin
     if (req.user.role !== "admin" && req.user.role !== "manager") {
@@ -174,10 +233,10 @@ router.put("/:id", authMiddleware, async (req, res) => {
     
     res.status(500).json({ error: "Failed to update exchange rate" });
   }
-});
+}));
 
 // DEACTIVATE exchange rate (Admin only)
-router.patch("/:id/deactivate", authMiddleware, async (req, res) => {
+router.patch("/:id/deactivate", authMiddleware, ...requireAdminApproval("rate.deactivate", rateApproval.deactivate, async (req, res) => {
   try {
     // Check if user is admin
     if (req.user.role !== "admin" && req.user.role !== "manager") {
@@ -212,6 +271,6 @@ router.patch("/:id/deactivate", authMiddleware, async (req, res) => {
     
     res.status(500).json({ error: "Failed to deactivate exchange rate" });
   }
-});
+}));
 
 module.exports = router;

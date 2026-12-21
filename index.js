@@ -171,6 +171,7 @@ app.use("/api/creditors", require("./routes/creditors"));
 app.use("/api/dashboard", require("./routes/dashboard"));
 app.use("/api/audit", require("./routes/audit"));
 app.use("/api/notifications", require("./routes/notifications"));
+app.use("/api/approvals", require("./routes/approvals"));
 // Health check (says nothing about the software behind it).
 app.get("/", (_req, res) => {
   res.type("text/plain").send("OK");

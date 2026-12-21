@@ -64,7 +64,8 @@ function evaluateAuditFlags(entry, context = {}) {
   const flags = new Set();
   const hints = context.hints || {};
   const mutation = entry.method !== "GET" && entry.method !== "HEAD";
-  const succeeded = entry.outcome === "success";
+  // A request left for an administrator changed nothing yet.
+  const succeeded = entry.outcome === "success" && !hints.pendingApproval;
 
   if (entry.outcome === "denied") {
     flags.add("ACCESS_DENIED");
@@ -80,7 +81,7 @@ function evaluateAuditFlags(entry, context = {}) {
 
   if (mutation && entry.user && isOffHours(entry.at)) flags.add("OFF_HOURS");
 
-  if (succeeded && DESTRUCTIVE_ACTIONS.has(entry.action)) {
+  if (succeeded && (DESTRUCTIVE_ACTIONS.has(entry.action) || DESTRUCTIVE_ACTIONS.has(hints.appliedAction))) {
     flags.add(isOffHours(entry.at) ? "DESTRUCTIVE_OFF_HOURS" : "DESTRUCTIVE_ACTION");
   }
   if (succeeded && entry.action === "receipt.admin_override") flags.add("MANUAL_OVERRIDE");

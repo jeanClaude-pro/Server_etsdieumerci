@@ -15,6 +15,7 @@ const RevokedToken = require("../models/RevokedToken");
 const User = require("../models/User");
 const PushSubscription = require("../models/PushSubscription");
 const Sale = require("../models/Sale");
+const ChangeRequest = require("../models/ChangeRequest");
 const Expense = require("../models/Expense");
 const Entry = require("../models/Entry");
 const Product = require("../models/Product");
@@ -313,6 +314,13 @@ router.get("/:id/target", readLimiter, async (req, res) => {
         exists = Boolean(sale);
         // Already decided: show the sale itself instead of an empty queue.
         if (sale && sale.saleEditApproval?.status !== "pending") route = `/sales?sale=${resourceId}`;
+        break;
+      }
+      case "changeRequest": {
+        const request = resourceId ? await ChangeRequest.findById(resourceId).select("status").lean() : null;
+        exists = Boolean(request);
+        // Already decided: open the queue instead of a request that is gone.
+        if (request && !["pending", "applying"].includes(request.status)) route = "/admin/sale-edit-approvals";
         break;
       }
       case "sale":

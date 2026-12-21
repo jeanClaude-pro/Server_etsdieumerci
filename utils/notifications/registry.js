@@ -22,7 +22,7 @@
 const CATEGORIES = Object.freeze(["sales", "finance", "debts", "inventory", "verification", "administration"]);
 const PRIORITIES = Object.freeze(["high", "normal", "low"]);
 const RESOURCE_TYPES = Object.freeze([
-  "sale", "saleEdit", "expense", "entry", "product", "creditor", "user", "exchangeRate", "settings",
+  "sale", "saleEdit", "changeRequest", "expense", "entry", "product", "creditor", "user", "exchangeRate", "settings",
 ]);
 
 // These four events must NEVER notify anyone (push, in-app, history, counters,
@@ -55,6 +55,7 @@ const id = (value) => (value ? String(value) : "");
 // to a browser; the service worker and the app re-validate them.
 const ROUTES = Object.freeze({
   saleEdit: (resourceId) => `/admin/sale-edit-approvals?sale=${id(resourceId)}`,
+  changeRequest: (resourceId) => `/admin/sale-edit-approvals?request=${id(resourceId)}`,
   sale: (resourceId) => `/sales?sale=${id(resourceId)}`,
   expense: (resourceId) => `/sortiehistory?expense=${id(resourceId)}`,
   entry: (resourceId) => `/entryhistory?entry=${id(resourceId)}`,
@@ -75,6 +76,12 @@ const MINUTE = 60 * 1000;
 
 const EVENTS = {
   // ---------------------------------------------------------------- sales
+  // A non-administrator asked for a modification (sortie, exchange rate,
+  // account…); nothing changes until an administrator approves it.
+  "approval.requested": {
+    category: "administration", priority: "high", resource: "changeRequest", push: true, dedupe: "occurrence",
+    params: ["action", "requestedBy", "reference"],
+  },
   "sale.edit_requested": {
     category: "sales", priority: "high", resource: "saleEdit", push: true, dedupe: "occurrence",
     params: ["saleNumber", "requestedBy"],

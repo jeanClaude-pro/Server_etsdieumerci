@@ -45,6 +45,8 @@ function chain(run) {
 }
 
 function applyUpdate(doc, update) {
+  // Mongoose treats a plain object ({ isActive: false }) as $set.
+  if (update && Object.keys(update).length && !Object.keys(update).some((key) => key.startsWith("$"))) update = { $set: update };
   const ops = {};
   for (const [operator, value] of Object.entries(update || {})) {
     if (operator === "$setOnInsert") continue;
@@ -73,8 +75,9 @@ class FakeCollection {
   }
 
   violates(doc, ignore) {
+    // Like a partial unique index: documents without the key never collide.
     return this.uniqueKeys.some((keys) => this.docs.some((other) => other !== ignore &&
-      keys.every((key) => String(other[key]) === String(doc[key]))));
+      keys.every((key) => other[key] !== undefined && doc[key] !== undefined && String(other[key]) === String(doc[key]))));
   }
 
   insert(doc) {
@@ -92,7 +95,7 @@ class FakeCollection {
   }
 }
 
-function installFakeNotificationDb(t, { users = [] } = {}) {
+function installFakeNotificationDb(t, { users = [], extra = [] } = {}) {
   const db = {
     notifications: new FakeCollection("notifications", [["recipient", "dedupeKey"]]),
     states: new FakeCollection("notification_states", [["user"]]),
@@ -166,6 +169,14 @@ function installFakeNotificationDb(t, { users = [] } = {}) {
       return inserted;
     });
     t.mock.method(Model, "watch", () => { throw new Error("change streams are not available in tests"); });
+    t.mock.method(Model, "create", async (doc) => {
+      // Run the schema's casting and validation like Mongoose would.
+      const prepared = new Model(doc);
+      await prepared.validate();
+      const plain = prepared.toObject({ depopulate: true });
+      for (const [key, value] of Object.entries(plain)) if (value === undefined) delete plain[key];
+      return clone(collection.insert({ ...(timestamps ? { createdAt: new Date() } : {}), ...plain }));
+    });
   };
 
   bind(Notification, db.notifications, { timestamps: true });
@@ -173,6 +184,11 @@ function installFakeNotificationDb(t, { users = [] } = {}) {
   bind(NotificationOutbox, db.outbox, { timestamps: true });
   bind(PushSubscription, db.subscriptions);
   bind(User, db.users);
+  // Further collections a suite needs: [Model, name, uniqueKeys]
+  for (const [Model, name, uniqueKeys = []] of extra) {
+    db[name] = new FakeCollection(name, uniqueKeys);
+    bind(Model, db[name], { timestamps: true });
+  }
   return db;
 }
 

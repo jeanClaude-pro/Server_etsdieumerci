@@ -24,6 +24,7 @@ const { buildStockAdjustments, totalByProduct } = require("../utils/stockCalcula
 const { StockChangeError, applyStockChange } = require("../utils/stockLedger");
 const { buildWalkInCustomer } = require("../utils/walkInCustomer");
 const { enqueueNotification } = require("../utils/notifications/service");
+const { requireAdminApproval } = require("../utils/changeRequests");
 const { buildScanStatsPipeline, RECEIPT_SCANNER_CUTOFF } = require("../utils/scanStats");
 const {
   createReceiptToken,
@@ -1933,8 +1934,41 @@ router.get("/:id", authMiddleware, requirePageAccess("/sales", "/", "/payment-ap
   }
 });
 
+/** ---------- ADMINISTRATOR APPROVAL OF EXPENSE-TYPE RECORDS ---------- **/
+// Regular sale edits by non-administrators are queued on the sale itself
+// (saleEditApproval, below). Legacy expense-type records, and any attempt to
+// turn a sale into an expense, go through the general approval queue.
+const expenseSaleApproval = {
+  resourceType: "sale",
+  pages: ["/sales"],
+  async applies(req) {
+    if (req.body?.type === "expense") return true;
+    const sale = await Sale.findById(req.params.id).select("type").lean();
+    return sale?.type === "expense";
+  },
+  async prepare(req) {
+    const { reason, recipientName, recipientPhone, amount } = req.body || {};
+    if (!reason || !recipientName || !recipientPhone || !amount) {
+      return { status: 400, error: "Expense requires reason, recipientName, recipientPhone, and amount" };
+    }
+    const value = parseFloat(amount);
+    if (!Number.isFinite(value) || value <= 0) return { status: 400, error: "Amount must be a positive number" };
+    const sale = await Sale.findById(req.params.id).lean();
+    if (!sale) return { status: 404, error: "Sale not found" };
+    if (sale.status === "voided" || sale.status === "corrected") return { status: 400, error: "Cannot edit a voided or corrected sale" };
+    if (sale.saleEditApproval?.status === "pending") return { status: 409, error: "Une modification est déjà en attente d'approbation" };
+    return {
+      resourceId: sale._id,
+      reference: sale.saleNumber || sale.saleId || "",
+      before: { type: sale.type, reason: sale.reason || "", recipientName: sale.recipientName || "", recipientPhone: sale.recipientPhone || "", amount: sale.total },
+      after: { type: "expense", reason: String(reason).slice(0, 300), recipientName: String(recipientName).slice(0, 120), recipientPhone: String(recipientPhone).slice(0, 40), amount: value },
+      reason,
+    };
+  },
+};
+
 /** ---------- EDIT SALE (Role-Based Restrictions) ---------- **/
-router.put("/:id", authMiddleware, requirePageAccess("/sales"), limitRecordToToday(Sale), async (req, res) => {
+router.put("/:id", authMiddleware, requirePageAccess("/sales"), limitRecordToToday(Sale), ...requireAdminApproval("sale.expense_update", expenseSaleApproval, async (req, res) => {
   try {
     const { id } = req.params;
     const {
@@ -2150,9 +2184,10 @@ router.put("/:id", authMiddleware, requirePageAccess("/sales"), limitRecordToTod
       changes.set('type', { from: originalSale.type, to: effectiveType });
     }
 
-    // A manager proposes an edit; authoritative values, stock, receipt state,
-    // customer statistics and analytics remain untouched until admin approval.
-    if (req.user.role === "manager" && originalSale.type === "sale") {
+    // Anyone but an administrator only proposes an edit; authoritative
+    // values, stock, receipt state, customer statistics and analytics remain
+    // untouched until an administrator approves it.
+    if (req.user.role !== "admin" && originalSale.type === "sale") {
       const editReason = String(reason || "").trim();
       if (!editReason) {
         return res.status(400).json({ error: "La raison de la modification est obligatoire" });
@@ -2346,7 +2381,7 @@ router.put("/:id", authMiddleware, requirePageAccess("/sales"), limitRecordToTod
     }
     return sendMutationError(res, error, "Failed to edit sale");
   }
-});
+}));
 
 /** ---------- MARK RESERVATION AS COMPLETED ---------- **/
 router.patch("/:id/complete", authMiddleware, requirePageAccess("/sales"), limitRecordToToday(Sale), async (req, res) => {

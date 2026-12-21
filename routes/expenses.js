@@ -10,6 +10,7 @@ const nodemailer = require("nodemailer");
 const { normalizeAmountSnapshot } = require("../utils/salePricing");
 const { calculateValidationRate } = require("../utils/financialCalculations");
 const { enqueueNotification } = require("../utils/notifications/service");
+const { requireAdminApproval } = require("../utils/changeRequests");
 const {
   buildTimeframeFilter: buildBusinessTimeframeFilter,
   paginationMetadata,
@@ -401,6 +402,125 @@ function isAdminUser(user) {
   return user && (user.role === 'admin' || user.isAdmin === true);
 }
 
+// ==================== ADMINISTRATOR APPROVAL ====================
+// Every change to an existing cash-out made by a non-administrator (edit,
+// deletion, validation, rejection) is held until an administrator approves
+// it. These checks mirror the handlers so a request that could never be
+// applied is refused at once instead of reaching the queue.
+const EXPENSE_PAGES = ["/sortie", "/sortiehistory"];
+
+function expenseSnapshot(expense) {
+  if (!expense) return null;
+  return {
+    reason: expense.reason,
+    recipientName: expense.recipientName,
+    recipientPhone: expense.recipientPhone,
+    amount: expense.enteredAmount ?? expense.amount,
+    currency: expense.enteredCurrency || "USD",
+    paymentMethod: expense.paymentMethod,
+    status: expense.status,
+  };
+}
+
+async function loadExpenseForRequest(req) {
+  const expense = await Expense.findById(req.params.id).lean();
+  if (!expense) return { problem: { status: 404, error: "Expense not found" } };
+  if (expense.expenseType === "repayment" && expense.repaymentAppliedAt) {
+    return { problem: { status: 409, error: "Applied repayments cannot be deleted" } };
+  }
+  return { expense };
+}
+
+const expenseApproval = {
+  update: {
+    resourceType: "expense",
+    pages: EXPENSE_PAGES,
+    async prepare(req) {
+      const { reason, recipientName, recipientPhone, amount, paymentMethod, updateReason } = req.body || {};
+      if (!reason || !recipientName || !recipientPhone || !amount) {
+        return { status: 400, error: "Reason, recipientName, recipientPhone, and amount are required" };
+      }
+      const value = parseFloat(amount);
+      if (!Number.isFinite(value) || value <= 0) return { status: 400, error: "Amount must be a positive number" };
+      const { expense, problem } = await loadExpenseForRequest(req);
+      if (problem) return problem;
+      if (expense.expenseType === "repayment") {
+        return { status: 409, error: "Repayment expenses are immutable; reject a pending request and create a new one" };
+      }
+      if (expense.status !== "pending") return { status: 403, error: "Only administrators can edit validated or rejected expenses" };
+      if (expense.recordedBy !== req.user?.id) return { status: 403, error: "You can only edit your own pending expenses" };
+      const sameAmount = Number(expense.enteredAmount ?? expense.amount) === value;
+      return {
+        resourceId: expense._id,
+        reference: expense.expenseId,
+        before: expenseSnapshot(expense),
+        after: {
+          reason: sanitizeInput(reason),
+          recipientName: sanitizeInput(recipientName),
+          recipientPhone: sanitizeInput(recipientPhone).replace(/\s+/g, ""),
+          amount: value,
+          currency: req.body.enteredCurrency || (sameAmount ? expense.enteredCurrency || "USD" : "USD"),
+          paymentMethod: normalizePaymentMethod(paymentMethod),
+          status: expense.status,
+        },
+        reason: updateReason,
+      };
+    },
+  },
+  remove: {
+    resourceType: "expense",
+    pages: EXPENSE_PAGES,
+    async prepare(req) {
+      const { expense, problem } = await loadExpenseForRequest(req);
+      if (problem) return problem;
+      if (expense.status !== "pending") {
+        return { status: 400, error: `Cannot delete ${expense.status} expense via this route. Only pending expenses can be deleted. Use /admin route for admin deletion.` };
+      }
+      if (expense.recordedBy !== req.user?.id && !req.user?.canValidate) {
+        return { status: 403, error: "You can only delete your own pending expenses" };
+      }
+      return { resourceId: expense._id, reference: expense.expenseId, before: expenseSnapshot(expense), after: null };
+    },
+  },
+  validate: {
+    resourceType: "expense",
+    pages: EXPENSE_PAGES,
+    async prepare(req) {
+      if (!req.user?.canValidate) return { status: 403, error: "Insufficient permissions to validate expenses" };
+      const { expense, problem } = await loadExpenseForRequest(req);
+      if (problem) return problem;
+      if (expense.status === "validated") return { status: 409, error: "Expense is already validated" };
+      if (expense.status !== "pending") return { status: 400, error: "Cannot validate a rejected expense" };
+      return {
+        resourceId: expense._id,
+        reference: expense.expenseId,
+        before: expenseSnapshot(expense),
+        after: { ...expenseSnapshot(expense), status: "validated" },
+        reason: req.body?.notes,
+      };
+    },
+  },
+  reject: {
+    resourceType: "expense",
+    pages: EXPENSE_PAGES,
+    async prepare(req) {
+      if (!req.user?.canValidate) return { status: 403, error: "Insufficient permissions to reject expenses" };
+      if (!req.body?.reason) return { status: 400, error: "Rejection reason is required" };
+      const { expense, problem } = await loadExpenseForRequest(req);
+      if (problem) return problem;
+      if (expense.status === "rejected") return { status: 400, error: "Expense is already rejected" };
+      if (expense.status === "validated") return { status: 400, error: "Cannot reject a validated expense" };
+      return {
+        resourceId: expense._id,
+        reference: expense.expenseId,
+        before: expenseSnapshot(expense),
+        after: { ...expenseSnapshot(expense), status: "rejected" },
+        reason: req.body.reason,
+      };
+    },
+  },
+};
+
 // ==================== MAIN EXPENSES ENDPOINT (TIME FRAME PAGINATION) ====================
 
 /** 
@@ -718,7 +838,7 @@ router.get("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"
 });
 
 /** ---------- VALIDATE EXPENSE ---------- **/
-router.patch("/:id/validate", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitRecordToToday(Expense), async (req, res) => {
+router.patch("/:id/validate", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitRecordToToday(Expense), ...requireAdminApproval("expense.validate", expenseApproval.validate, async (req, res) => {
   try {
     const { validatedBy, notes } = req.body;
     
@@ -792,10 +912,10 @@ router.patch("/:id/validate", authMiddleware, requirePageAccess("/sortie", "/sor
     }
     res.status(error.status || 500).json({ error: error.status ? error.message : "Failed to validate expense" });
   }
-});
+}));
 
 /** ---------- REJECT EXPENSE ---------- **/
-router.patch("/:id/reject", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitRecordToToday(Expense), async (req, res) => {
+router.patch("/:id/reject", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitRecordToToday(Expense), ...requireAdminApproval("expense.reject", expenseApproval.reject, async (req, res) => {
   try {
     const { reason, notes } = req.body;
     
@@ -850,10 +970,10 @@ router.patch("/:id/reject", authMiddleware, requirePageAccess("/sortie", "/sorti
     }
     res.status(500).json({ error: "Failed to reject expense" });
   }
-});
+}));
 
 /** ---------- UPDATE EXPENSE (ENHANCED FOR ALL STATUSES WITH ADMIN CHECK) ---------- **/
-router.put("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitRecordToToday(Expense), async (req, res) => {
+router.put("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitRecordToToday(Expense), ...requireAdminApproval("expense.update", expenseApproval.update, async (req, res) => {
   try {
     const { reason, recipientName, recipientPhone, amount, paymentMethod, updateReason } = req.body;
 
@@ -987,7 +1107,7 @@ router.put("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"
     }
     res.status(500).json({ error: "Failed to update expense" });
   }
-});
+}));
 
 /** ---------- ADMIN DELETE EXPENSE (FOR ANY STATUS) ---------- **/
 router.delete("/:id/admin", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitRecordToToday(Expense), async (req, res) => {
@@ -1040,7 +1160,7 @@ router.delete("/:id/admin", authMiddleware, requirePageAccess("/sortie", "/sorti
 });
 
 /** ---------- REGULAR DELETE EXPENSE (FOR PENDING ONLY) ---------- **/
-router.delete("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitRecordToToday(Expense), async (req, res) => {
+router.delete("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitRecordToToday(Expense), ...requireAdminApproval("expense.delete", expenseApproval.remove, async (req, res) => {
   try {
     const expense = await Expense.findById(req.params.id);
     if (!expense) {
@@ -1054,8 +1174,9 @@ router.delete("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehisto
       });
     }
 
-    // Check if the current user is the one who recorded it
-    if (expense.recordedBy !== req.user?.id && !isAdminUser(req.user)) {
+    // The author may withdraw their own pending cash-out; a validator
+    // (manager) may reject someone else's. Both wait for an administrator.
+    if (expense.recordedBy !== req.user?.id && !isAdminUser(req.user) && !req.user?.canValidate) {
       return res.status(403).json({ 
         error: "You can only delete your own pending expenses" 
       });
@@ -1082,7 +1203,7 @@ router.delete("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehisto
     }
     res.status(500).json({ error: "Failed to delete expense" });
   }
-});
+}));
 
 /** ---------- GET EXPENSE STATISTICS WITH TIMEFRAME FILTERING ---------- **/
 router.get("/stats/summary", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitHistoryToToday, async (req, res) => {

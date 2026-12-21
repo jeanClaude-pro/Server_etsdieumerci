@@ -14,6 +14,7 @@ const INFO = {
 };
 
 const TITLES = {
+  "approval.requested": { fr: "Modification à approuver", en: "Change awaiting approval" },
   "sale.edit_requested": { fr: "Demande de modification de vente", en: "Sale modification request" },
   "sale.edit_approved": { fr: "Modification de vente approuvée", en: "Sale modification approved" },
   "sale.edit_rejected": { fr: "Modification de vente rejetée", en: "Sale modification rejected" },

@@ -18,6 +18,7 @@ const CATALOGUE = [
   ["PATCH", "/api/sales/:id/pending", "sale.pending", "sales"],
   ["DELETE", "/api/sales/:id", "sale.delete", "sales"],
   ["POST", "/api/sales/edit-approvals/:id/decision", "sale.edit_decision", "sales"],
+  ["POST", "/api/approvals/:id/decision", "approval.decision", "security"],
   ["POST", "/api/sales/receipt/approve", "receipt.approve_payment", "receipts"],
   ["POST", "/api/sales/receipt/verify", "receipt.verify_exit", "receipts"],
   ["POST", "/api/sales/receipt-control/admin-mark-complete", "receipt.admin_override", "receipts"],

@@ -6,8 +6,10 @@ const path = require("node:path");
 const routes = fs.readFileSync(path.join(__dirname, "../routes/sales.js"), "utf8");
 const model = fs.readFileSync(path.join(__dirname, "../models/Sale.js"), "utf8");
 
-test("manager sale edits are queued without mutating authoritative stock or totals", () => {
-  const managerBranch = routes.slice(routes.indexOf('if (req.user.role === "manager"'), routes.indexOf('const updatedSale = await runTransaction'));
+test("every non-admin sale edit is queued without mutating authoritative stock or totals", () => {
+  assert.doesNotMatch(routes, /req\.user\.role === "manager" && originalSale\.type === "sale"/, "the queue is not limited to managers");
+  const managerBranch = routes.slice(routes.indexOf('if (req.user.role !== "admin" && originalSale.type === "sale")'), routes.indexOf('const updatedSale = await runTransaction'));
+  assert.ok(managerBranch.length > 0);
   assert.match(managerBranch, /status: "pending"/);
   assert.match(managerBranch, /original: editableSaleSnapshot\(originalSale\)/);
   assert.match(managerBranch, /proposed:/);

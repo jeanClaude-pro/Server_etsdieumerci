@@ -5,6 +5,50 @@ const User = require("../models/User");
 const authMiddleware = require("../middleware/auth");
 const { validateObjectIdParam } = require("../middleware/security");
 const { PAGE_ROLES } = require("../utils/accessPolicy");
+const { requireAdminApproval } = require("../utils/changeRequests");
+
+// ==================== ADMINISTRATOR APPROVAL ====================
+// A non-administrator may only ask to change their own name or e-mail; the
+// account changes once an administrator approves it.
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+async function ownAccountForRequest(req) {
+  if (req.params.userId !== req.user._id.toString()) return { problem: { status: 403, error: "Access denied" } };
+  const account = await User.findById(req.params.userId).select("username email").lean();
+  if (!account) return { problem: { status: 404, error: "User not found" } };
+  return { account };
+}
+
+const accountApproval = {
+  username: {
+    resourceType: "user",
+    async prepare(req) {
+      const username = typeof req.body?.username === "string" ? req.body.username.trim() : "";
+      if (!username || username.length > 80) return { status: 400, error: "Le nom d'utilisateur ne peut pas être vide" };
+      const { account, problem } = await ownAccountForRequest(req);
+      if (problem) return problem;
+      return { resourceId: account._id, reference: account.username, before: { username: account.username }, after: { username } };
+    },
+  },
+  profile: {
+    resourceType: "user",
+    async prepare(req) {
+      const username = typeof req.body?.username === "string" ? req.body.username.trim() : "";
+      const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+      if (username.length > 80) return { status: 400, error: "Invalid username" };
+      if (email && (email.length > 254 || !EMAIL_PATTERN.test(email))) return { status: 400, error: "Invalid email" };
+      if (!username && !email) return { status: 400, error: "Nothing to change" };
+      const { account, problem } = await ownAccountForRequest(req);
+      if (problem) return problem;
+      return {
+        resourceId: account._id,
+        reference: account.username,
+        before: { username: account.username, email: account.email },
+        after: { username: username || account.username, email: email || account.email },
+      };
+    },
+  },
+};
 const { BCRYPT_ROUNDS } = require("./auth");
 const {
   enqueueNotification,
@@ -136,7 +180,7 @@ router.post("/", async (req, res) => {
 });
 
 // Update username — admin can update any user, regular users update themselves only
-router.put("/:userId/username", async (req, res) => {
+router.put("/:userId/username", ...requireAdminApproval("user.username", accountApproval.username, async (req, res) => {
   try {
     const username = typeof req.body?.username === "string" ? req.body.username : "";
     const targetId = req.params.userId;
@@ -169,7 +213,7 @@ router.put("/:userId/username", async (req, res) => {
     console.error("Users route error:", error?.name || "Error");
     res.status(500).json({ message: "Internal server error" });
   }
-});
+}));
 
 // Update user role — admin only
 router.put("/:userId/role", async (req, res) => {
@@ -351,7 +395,7 @@ router.put("/:userId/actions", async (req, res) => {
 });
 
 // Update profile (username/email) — own account or admin
-router.put("/:userId/profile", async (req, res) => {
+router.put("/:userId/profile", ...requireAdminApproval("user.profile", accountApproval.profile, async (req, res) => {
   try {
     const username = typeof req.body?.username === "string" ? req.body.username : "";
     const email = typeof req.body?.email === "string" ? req.body.email : "";
@@ -392,7 +436,7 @@ router.put("/:userId/profile", async (req, res) => {
     console.error("Users route error:", error?.name || "Error");
     res.status(500).json({ message: "Internal server error" });
   }
-});
+}));
 
 // End every open session of a user (lost phone, shared computer, suspected
 // misuse) — admin only. The user must sign in again on every device.
