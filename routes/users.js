@@ -1,6 +1,5 @@
 const express = require("express");
 const router = express.Router();
-const bcrypt = require("bcryptjs");
 const User = require("../models/User");
 const authMiddleware = require("../middleware/auth");
 const { validateObjectIdParam } = require("../middleware/security");
@@ -49,7 +48,8 @@ const accountApproval = {
     },
   },
 };
-const { BCRYPT_ROUNDS } = require("./auth");
+const { hashPassword, passwordProblem } = require("../utils/passwords");
+const { normalizePhone } = require("../utils/phone");
 const {
   enqueueNotification,
   revokeAllDevices,
@@ -115,7 +115,7 @@ router.get("/", async (req, res) => {
     }
 
     let users = await User.find().select(
-      "_id username email role isActive permissions actionPermissions createdAt"
+      "_id username email phone role isActive permissions actionPermissions createdAt"
     );
 
     // Hide the super-admin account unless the requester IS the super-admin
@@ -155,24 +155,28 @@ router.post("/", async (req, res) => {
     if (!validRoles.includes(role)) {
       return res.status(400).json({ message: "Invalid role" });
     }
-    if (password.length < 10 || password.length > 128) {
+    const phone = req.body?.phone ? normalizePhone(req.body.phone) : undefined;
+    if (phone === null) return res.status(400).json({ message: "Numéro de téléphone invalide" });
+    if (password.length < 8 || password.length > 128) {
       return res
         .status(400)
-        .json({ message: "Le mot de passe doit comporter entre 10 et 128 caractères" });
+        .json({ message: "Le mot de passe doit comporter entre 8 et 128 caractères" });
     }
+    const problem = passwordProblem(password, { username, email, phone });
+    if (problem) return res.status(400).json({ code: problem.code, message: problem.message });
 
-    const hashedPassword = await bcrypt.hash(password, BCRYPT_ROUNDS);
-    const newUser = new User({ username, email, password: hashedPassword, role });
+    const hashedPassword = await hashPassword(password);
+    const newUser = new User({ username, email, ...(phone ? { phone } : {}), password: hashedPassword, role });
     await newUser.save();
 
     const userResponse = await User.findById(newUser._id).select(
-      "_id username email role isActive permissions actionPermissions createdAt"
+      "_id username email phone role isActive permissions actionPermissions createdAt"
     );
     notifyAccountEvent("user.created", newUser, req, { role });
     res.status(201).json(userResponse);
   } catch (error) {
     if (error.code === 11000) {
-      return res.status(400).json({ message: "Cet email est déjà utilisé" });
+      return res.status(400).json({ message: error.keyPattern?.phone ? "Ce numéro de téléphone est déjà utilisé" : "Cet email est déjà utilisé" });
     }
     console.error("Users route error:", error?.name || "Error");
     res.status(500).json({ message: "Internal server error" });
@@ -214,6 +218,36 @@ router.put("/:userId/username", ...requireAdminApproval("user.username", account
     res.status(500).json({ message: "Internal server error" });
   }
 }));
+
+// Phone number used to sign in — admin only. An empty value removes it.
+router.put("/:userId/phone", async (req, res) => {
+  try {
+    if (req.user.role !== "admin") {
+      return res.status(403).json({ message: "Access denied. Admin role required." });
+    }
+    const value = req.body?.phone;
+    const phone = value === "" || value === null ? null : normalizePhone(value);
+    if (phone === null && value !== "" && value !== null) {
+      return res.status(400).json({ message: "Numéro de téléphone invalide" });
+    }
+    const target = await User.findById(req.params.userId);
+    if (!target) return res.status(404).json({ message: "User not found" });
+    if (target.email === SUPER_ADMIN_EMAIL && !isSuperAdmin(req.user)) {
+      return res.status(403).json({ message: "Action non autorisée sur ce compte" });
+    }
+    const updated = await User.findByIdAndUpdate(
+      target._id,
+      phone ? { $set: { phone } } : { $unset: { phone: "" } },
+      { new: true, runValidators: true }
+    ).select("_id username email phone role isActive");
+    res.locals.audit = { resourceId: String(target._id), summary: { target: target.username, before: target.phone || null, after: phone } };
+    return res.json(updated);
+  } catch (error) {
+    if (error.code === 11000) return res.status(409).json({ message: "Ce numéro de téléphone est déjà utilisé" });
+    console.error("Users route error:", error?.name || "Error");
+    return res.status(500).json({ message: "Internal server error" });
+  }
+});
 
 // Update user role — admin only
 router.put("/:userId/role", async (req, res) => {

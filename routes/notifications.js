@@ -18,6 +18,7 @@ const Sale = require("../models/Sale");
 const ChangeRequest = require("../models/ChangeRequest");
 const Expense = require("../models/Expense");
 const Entry = require("../models/Entry");
+const CashClosing = require("../models/CashClosing");
 const Product = require("../models/Product");
 const Creditor = require("../models/Creditor");
 const { notificationConfig } = require("../utils/notifications/config");
@@ -331,6 +332,9 @@ router.get("/:id/target", readLimiter, async (req, res) => {
         break;
       case "entry":
         exists = Boolean(resourceId && await Entry.exists({ _id: resourceId }));
+        break;
+      case "cashClosing":
+        exists = Boolean(resourceId && await CashClosing.exists({ _id: resourceId }));
         break;
       case "product":
         exists = Boolean(resourceId && await Product.exists({ _id: resourceId }));

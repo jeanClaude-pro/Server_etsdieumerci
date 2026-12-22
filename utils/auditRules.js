@@ -52,6 +52,9 @@ const FLAG_SEVERITY = Object.freeze({
   INACTIVE_ACCOUNT: "critical",
   INJECTION_ATTEMPT: "critical",
   PASSWORD_RECHECK_FAILED: "warning",
+  PASSWORD_CHANGE_FAILED: "warning",
+  PASSWORD_CHANGE_BLOCKED: "critical",
+  CASH_DISCREPANCY: "warning",
   IDENTITY_MISMATCH: "critical",
 });
 
@@ -79,6 +82,14 @@ function evaluateAuditFlags(entry, context = {}) {
   if (entry.action === "auth.login" && entry.statusCode === 403) flags.add("INACTIVE_ACCOUNT");
   if (entry.action === "auth.verify_password" && entry.statusCode === 422) flags.add("PASSWORD_RECHECK_FAILED");
 
+  if (entry.action === "auth.change_password") {
+    if (entry.statusCode === 422) {
+      flags.add("PASSWORD_CHANGE_FAILED");
+      if ((context.recentPasswordFailures || 0) + 1 >= THRESHOLDS.loginFailures) flags.add("BRUTE_FORCE");
+    }
+    if (entry.statusCode === 429) flags.add("PASSWORD_CHANGE_BLOCKED");
+  }
+
   if (mutation && entry.user && isOffHours(entry.at)) flags.add("OFF_HOURS");
 
   if (succeeded && (DESTRUCTIVE_ACTIONS.has(entry.action) || DESTRUCTIVE_ACTIONS.has(hints.appliedAction))) {
@@ -95,6 +106,7 @@ function evaluateAuditFlags(entry, context = {}) {
 
   if (succeeded) {
     if (hints.selfValidation) flags.add("SELF_VALIDATION");
+    if (hints.cashDiscrepancy) flags.add("CASH_DISCREPANCY");
     if (hints.identityMismatch) flags.add("IDENTITY_MISMATCH");
 
     const removed = Number(hints.stockRemoved || 0);

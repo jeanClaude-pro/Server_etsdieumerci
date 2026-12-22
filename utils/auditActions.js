@@ -8,6 +8,7 @@ const CATALOGUE = [
   ["POST", "/api/auth/login", "auth.login", "auth"],
   ["POST", "/api/auth/register", "auth.register", "auth"],
   ["POST", "/api/auth/verify-password", "auth.verify_password", "auth"],
+  ["POST", "/api/auth/change-password", "auth.change_password", "auth"],
   ["POST", "/api/auth/logout", "auth.logout", "auth"],
   ["POST", "/api/auth/logout-all", "auth.logout_all", "auth"],
 
@@ -37,6 +38,19 @@ const CATALOGUE = [
   ["DELETE", "/api/entries/:id", "entry.delete", "cash"],
   ["PATCH", "/api/entries/:id/restore", "entry.restore", "cash"],
 
+  ["GET", "/api/cash-closings", "closing.list", "cash"],
+  ["GET", "/api/cash-closings/:id", "closing.view", "cash"],
+  ["PUT", "/api/cash-closings/draft", "closing.draft", "cash"],
+  ["POST", "/api/cash-closings", "closing.submit", "cash"],
+  ["POST", "/api/cash-closings/:id/resubmit", "closing.resubmit", "cash"],
+  ["POST", "/api/cash-closings/:id/correction", "closing.correction", "cash"],
+  ["POST", "/api/cash-closings/:id/validate", "closing.validate", "cash"],
+  ["POST", "/api/cash-closings/:id/reject", "closing.reject", "cash"],
+  ["POST", "/api/cash-closings/:id/reconcile", "closing.reconcile", "cash"],
+  ["POST", "/api/cash-closings/:id/carry-forward", "closing.carry_forward", "cash"],
+  ["POST", "/api/cash-closings/:id/withdraw", "closing.withdraw", "cash"],
+  ["POST", "/api/cash-closings/:id/adjust-opening", "closing.adjust_opening", "cash"],
+
   ["POST", "/api/expenses", "expense.create", "expenses"],
   ["PUT", "/api/expenses/:id", "expense.update", "expenses"],
   ["PATCH", "/api/expenses/:id/validate", "expense.validate", "expenses"],
@@ -59,6 +73,7 @@ const CATALOGUE = [
   ["POST", "/api/users", "user.create", "users"],
   ["POST", "/api/users/:id/revoke-sessions", "user.revoke_sessions", "users"],
   ["PUT", "/api/users/:id/username", "user.rename", "users"],
+  ["PUT", "/api/users/:id/phone", "user.phone_change", "users"],
   ["PUT", "/api/users/:id/role", "user.role_change", "users"],
   ["PUT", "/api/users/:id/status", "user.status_change", "users"],
   ["DELETE", "/api/users/:id", "user.delete", "users"],
@@ -88,6 +103,7 @@ const SENSITIVE_READS = new Set([
   "receipt.token_read",
   "report.view",
   "audit.view",
+  "closing.view",
 ]);
 
 // Personal read-state clicks in the notification centre: high volume, no
@@ -121,6 +137,8 @@ const PRIVILEGE_ACTIONS = new Set([
   "user.delete",
   "user.permissions_change",
   "user.actions_change",
+  // A sign-in identifier: as sensitive as the rights themselves.
+  "user.phone_change",
 ]);
 
 function normalizeRoute(originalUrl = "") {

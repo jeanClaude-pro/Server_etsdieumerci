@@ -763,7 +763,8 @@ router.get("/", authMiddleware, requirePageAccess("/sales"), limitHistoryToToday
         totalRecords: total,
         revenue: totals.totalRevenue,
         expenses: totals.totalExpenses,
-        net: totals.totalRevenue - totals.totalExpenses,
+        // The net is the administrator's figure, never the cashier supervisor's.
+        ...(req.user.role === "cashier_supervisor" ? {} : { net: totals.totalRevenue - totals.totalExpenses }),
         salesCount: totals.saleCount,
         expensesCount: totals.expenseCount,
         completedCount: totals.completedCount,

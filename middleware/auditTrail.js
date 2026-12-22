@@ -1,10 +1,13 @@
 // Records user actions in the audit journal once the response is sent.
 // Never blocks, slows or fails the request it observes.
+const crypto = require("node:crypto");
 const AuditLog = require("../models/AuditLog");
 const { SENSITIVE_READS, UNJOURNALED_ACTIONS, describeRequest, resourceIdOf } = require("../utils/auditActions");
 const { evaluateAuditFlags } = require("../utils/auditRules");
 
 const SECRET_KEY = /pass(word)?|token|secret|cipher|hash|authorization|signature/i;
+// Requests whose body is never journaled, not even masked.
+const BODYLESS_ACTIONS = new Set(["auth.change_password"]);
 const MAX_STRING = 200;
 const MAX_ARRAY = 20;
 const MAX_DEPTH = 3;
@@ -83,6 +86,16 @@ async function countersFor(entry) {
       }).then((count) => { context.recentLoginFailures = count; })
     );
   }
+  if (entry.action === "auth.change_password" && [422, 429].includes(entry.statusCode) && entry.user) {
+    tasks.push(
+      AuditLog.countDocuments({
+        user: entry.user,
+        action: "auth.change_password",
+        statusCode: { $in: [422, 429] },
+        at: { $gte: new Date(now - 15 * 60 * 1000) },
+      }).then((count) => { context.recentPasswordFailures = count; })
+    );
+  }
   if (entry.method !== "GET" && entry.user) {
     tasks.push(
       AuditLog.countDocuments({
@@ -107,7 +120,7 @@ async function record(req, res, startedAt) {
   // An expired session polling the API is noise, not an attack.
   if (method === "GET" && status === 401 && !actor) return;
   const hints = res.locals.audit || {};
-  const body = req.body && typeof req.body === "object" ? sanitize(req.body) : undefined;
+  const body = req.body && typeof req.body === "object" && !BODYLESS_ACTIONS.has(action) ? sanitize(req.body) : undefined;
   const entry = {
     at: new Date(),
     user: actor?._id || null,
@@ -124,6 +137,7 @@ async function record(req, res, startedAt) {
     outcome,
     ip: clientIp(req),
     userAgent: String(req.get("user-agent") || "").slice(0, 200) || null,
+    requestId: res.locals.requestId || null,
     durationMs: Date.now() - startedAt,
     details: boundedDetails(sanitize({
       ...(Object.keys(req.query || {}).length ? { query: req.query } : {}),
@@ -141,6 +155,8 @@ async function record(req, res, startedAt) {
 
 function auditTrail(req, res, next) {
   const startedAt = Date.now();
+  res.locals.requestId = crypto.randomUUID();
+  res.set("X-Request-Id", res.locals.requestId);
   res.on("finish", () => {
     setImmediate(() => {
       record(req, res, startedAt).catch((error) => {

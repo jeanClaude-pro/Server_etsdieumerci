@@ -23,6 +23,8 @@ const auditLogSchema = new mongoose.Schema(
     outcome: { type: String, enum: ["success", "denied", "failed", "error"], required: true },
     ip: { type: String, default: null },
     userAgent: { type: String, default: null },
+    // Same value as the X-Request-Id response header.
+    requestId: { type: String, default: null, maxlength: 64 },
     durationMs: { type: Number, default: 0 },
     details: { type: mongoose.Schema.Types.Mixed, default: {} },
     severity: { type: String, enum: SEVERITIES, default: "info" },

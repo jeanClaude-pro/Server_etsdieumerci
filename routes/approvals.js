@@ -16,7 +16,7 @@ const router = express.Router();
 router.use(authMiddleware);
 
 const LIST_FIELDS = "action resourceType resourceId reference before after reason status requestedBy requestedByName requestedByRole requestedAt reviewedByName reviewedAt reviewNote applyError";
-const RESOURCE_TYPES = new Set(["expense", "exchangeRate", "sale", "user"]);
+const RESOURCE_TYPES = new Set(["expense", "exchangeRate", "sale", "user", "cashClosing"]);
 const MINE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 
 router.param("id", (req, res, next, value) => {

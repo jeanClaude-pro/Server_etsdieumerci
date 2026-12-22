@@ -14,6 +14,12 @@ const userSchema = new mongoose.Schema(
       trim: true,
       lowercase: true,
     },
+    // Optional second way to sign in, set by an administrator (E.164 form).
+    phone: {
+      type: String,
+      default: undefined,
+      match: /^\+[1-9]\d{6,14}$/,
+    },
     password: {
       type: String,
       required: true,
@@ -36,6 +42,12 @@ const userSchema = new mongoose.Schema(
       type: [String],
       default: [],
     },
+    // When the password was last changed by its owner (null: never since
+    // account creation). Shown to the owner only; never forces an expiry.
+    passwordChangedAt: {
+      type: Date,
+      default: null,
+    },
     // Raised to end every open session of this user at once (role change,
     // deactivation, "log out everywhere"). Tokens carry the value they were
     // issued with and are refused once it no longer matches.
@@ -46,5 +58,8 @@ const userSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+// One account per number; accounts without a number are not concerned.
+userSchema.index({ phone: 1 }, { unique: true, name: "one_account_per_phone", partialFilterExpression: { phone: { $gt: "" } } });
 
 module.exports = mongoose.model("User", userSchema);

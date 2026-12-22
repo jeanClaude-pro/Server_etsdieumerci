@@ -11,9 +11,9 @@ const adminPanel = fs.readFileSync(
 );
 
 test("admin account creation uses matching password constraints", () => {
-  assert.match(usersRoute, /password\.length < 10 \|\| password\.length > 128/);
-  assert.match(adminPanel, /createForm\.password\.length < 10 \|\| createForm\.password\.length > 128/);
-  assert.match(adminPanel, /minLength=\{10\}/);
+  assert.match(usersRoute, /password\.length < 8 \|\| password\.length > 128/);
+  assert.match(adminPanel, /createForm\.password\.length < 8 \|\| createForm\.password\.length > 128/);
+  assert.match(adminPanel, /minLength=\{8\}/);
   assert.match(adminPanel, /maxLength=\{128\}/);
 });
 

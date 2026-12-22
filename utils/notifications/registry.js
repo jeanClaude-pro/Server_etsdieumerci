@@ -22,7 +22,7 @@
 const CATEGORIES = Object.freeze(["sales", "finance", "debts", "inventory", "verification", "administration"]);
 const PRIORITIES = Object.freeze(["high", "normal", "low"]);
 const RESOURCE_TYPES = Object.freeze([
-  "sale", "saleEdit", "changeRequest", "expense", "entry", "product", "creditor", "user", "exchangeRate", "settings",
+  "sale", "saleEdit", "changeRequest", "expense", "entry", "cashClosing", "product", "creditor", "user", "exchangeRate", "settings",
 ]);
 
 // These four events must NEVER notify anyone (push, in-app, history, counters,
@@ -59,6 +59,7 @@ const ROUTES = Object.freeze({
   sale: (resourceId) => `/sales?sale=${id(resourceId)}`,
   expense: (resourceId) => `/sortiehistory?expense=${id(resourceId)}`,
   entry: (resourceId) => `/entryhistory?entry=${id(resourceId)}`,
+  cashClosing: (resourceId) => `/reports/cash-closing?closing=${id(resourceId)}`,
   product: (resourceId) => `/products?product=${id(resourceId)}`,
   creditor: (resourceId) => `/remboursements?creditor=${id(resourceId)}`,
   user: (resourceId) => `/admin?user=${id(resourceId)}`,
@@ -139,6 +140,26 @@ const EVENTS = {
   "cash.entry_restored": {
     category: "finance", priority: "low", resource: "entry", push: false, dedupe: "occurrence",
     params: ["entryId", "actor"], unreadRetentionDays: 30,
+  },
+
+  // One consolidated notification per declaration: it carries the outcome
+  // (balanced, shortage, surplus) instead of a second alert. The amount is
+  // shown inside the application only, never on a lock screen (pushText.js).
+  "cash.closing_submitted": {
+    category: "finance", priority: "high", resource: "cashClosing", push: true, dedupe: "occurrence",
+    params: ["businessDate", "outcome", "amountUSD", "actor"],
+  },
+  "cash.closing_review_required": {
+    category: "finance", priority: "normal", resource: "cashClosing", push: true, dedupe: "occurrence",
+    params: ["businessDate"],
+  },
+  "cash.withdrawn": {
+    category: "finance", priority: "normal", resource: "cashClosing", push: true, dedupe: "occurrence",
+    params: ["businessDate", "actor"],
+  },
+  "cash.carried_forward": {
+    category: "finance", priority: "low", resource: "cashClosing", push: false, dedupe: "occurrence",
+    params: ["businessDate", "destinationDate", "actor"], unreadRetentionDays: 30,
   },
 
   // ---------------------------------------------------------------- debts

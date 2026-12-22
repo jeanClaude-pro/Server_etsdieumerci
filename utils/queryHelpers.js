@@ -48,13 +48,27 @@ function businessDateEnd(value) {
   return new Date(businessDateStart(value).getTime() + 24 * 60 * 60 * 1000 - 1);
 }
 
-function currentBusinessDate() {
-  const shifted = new Date(Date.now() + BUSINESS_UTC_OFFSET_MS);
+/** Business day (YYYY-MM-DD) of an instant. */
+function businessDateOf(value) {
+  const shifted = new Date(new Date(value).getTime() + BUSINESS_UTC_OFFSET_MS);
   return [
     shifted.getUTCFullYear(),
     String(shifted.getUTCMonth() + 1).padStart(2, "0"),
     String(shifted.getUTCDate()).padStart(2, "0"),
   ].join("-");
+}
+
+function currentBusinessDate() {
+  return businessDateOf(Date.now());
+}
+
+/** Calendar arithmetic: the shop has no separate business calendar. */
+function addBusinessDays(value, days) {
+  return businessDateOf(businessDateStart(value).getTime() + days * 24 * 60 * 60 * 1000);
+}
+
+function nextBusinessDate(value) {
+  return addBusinessDays(value, 1);
 }
 
 function buildTimeframeFilter(query, field = "createdAt", defaultToToday = true) {
@@ -113,10 +127,13 @@ function paginationMetadata(page, limit, totalRecords) {
 
 module.exports = {
   BUSINESS_TIMEZONE,
+  addBusinessDays,
   buildTimeframeFilter,
   businessDateEnd,
+  businessDateOf,
   businessDateStart,
   currentBusinessDate,
+  nextBusinessDate,
   paginationMetadata,
   parsePagination,
 };

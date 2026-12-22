@@ -173,3 +173,28 @@ notification setting is invalid.
 npm test                    # unit + architecture tests (in-memory, no MongoDB)
 npm run test:integration    # needs a MongoDB replica set
 ```
+
+## Own account and password
+
+- `GET /api/auth/account`, `POST /api/auth/change-password`: the signed-in account only. Opened by the `/admin` page permission, which gives a non-administrator nothing else.
+- Policy (`utils/passwords.js`): 8 to 128 characters, no common or sequential password, no account identifier (name, e-mail, phone), different from the current one. Existing passwords keep working and never expire.
+- New hashes are `hs384:` + bcrypt(12) of an HMAC-SHA-384 digest, so nothing is cut at bcrypt's 72 bytes. Older bcrypt hashes are still verified. **After the first password change or account creation, do not roll back to a server version without `utils/passwords.js`: it cannot read the new hashes.**
+- 5 wrong attempts per account and 20 per address in 15 minutes, counted in MongoDB (`security_throttles`), so the limit holds across instances.
+
+## Signing in with a phone number
+
+- `POST /api/auth/login` accepts `{ phone, password }` or `{ email, password }`. Numbers are stored in international form (`utils/phone.js`) and are unique.
+- Administrators only: `PUT /api/users/:id/phone` (an empty value removes the number); `POST /api/users` accepts an optional `phone`.
+
+## Cash closing
+
+Rules in `utils/cashClosing.js`, figures in `utils/cashFlow.js`, routes under `/api/cash-closings`.
+
+- Net cash (unchanged) = valid sales + entries − validated expenses, all payment methods.
+- Expected physical cash = opening cash + cash sales whose payment is confirmed + cash entries − validated cash expenses, by currency.
+- Discrepancy = declared − expected, both at the closing's exchange rate. Rate effects are reported apart.
+- Carry-forward creates one `Entry` per currency with `classification: "CASH_CARRY_FORWARD"`, dated at the start of the next business day, or of the day given as `destinationDate` (up to 31 days ahead) (`carryForward.postedAt` is the real time). Every total of entries must filter with `EXTERNAL_ENTRY_MATCH`.
+- `POST /:id/withdraw` marks the validated cash as taken: no entry, no expense, no change of any total; the next day opens at zero. It can still be put back with a carry-forward.
+- `cash_closing_events` is the permanent history. It has no retention setting.
+
+Deployment: deploy the server before the client. No data migration: new collections and indexes are created at start, existing records are not modified. MongoDB must be a replica set (Atlas is).

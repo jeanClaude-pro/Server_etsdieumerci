@@ -8,6 +8,7 @@ const { requirePageAccess } = require("../utils/accessPolicy");
 const { enqueueNotification } = require("../utils/notifications/service");
 const { limitHistoryToToday, limitRecordToToday } = require("../utils/historyScope");
 const { normalizeAmountSnapshot } = require("../utils/salePricing");
+const { CARRY_FORWARD, EXTERNAL_ENTRY_MATCH, isCarryForward } = require("../utils/entryClassification");
 const {
   buildTimeframeFilter: buildBusinessTimeframeFilter,
   paginationMetadata,
@@ -163,6 +164,16 @@ function getTimeframeDescription(query) {
   return 'Today (default)';
 }
 
+// Opening cash is posted by the cash closing and tied to it: it is corrected
+// there, through an audited adjustment, never edited or deleted here.
+function refuseSystemEntry(res) {
+  res.locals.audit = { summary: { reason: "system_entry" } };
+  return res.status(409).json({
+    code: "SYSTEM_ENTRY",
+    error: "Le report de caisse est généré par la clôture de caisse et ne peut pas être modifié ici.",
+  });
+}
+
 // Normalize payment method (same as your sales route)
 function normalizePaymentMethod(pm) {
   const v = String(pm || "cash").toLowerCase();
@@ -222,7 +233,7 @@ router.get("/", authMiddleware, requirePageAccess("/entry", "/entryhistory"), li
     if (status) {
       if (status === 'all') {
         // Include all statuses
-        filter.status = { $in: ["active", "deleted"] };
+        filter.status = { $in: ["active", "deleted", "reversed"] };
       } else if (["active", "deleted"].includes(status)) {
         filter.status = status;
       } else {
@@ -279,7 +290,8 @@ router.get("/", authMiddleware, requirePageAccess("/entry", "/entryhistory"), li
         { $match: filter },
         {
           $facet: {
-            totals: [{
+            // New money only. The opening cash has its own line.
+            totals: [{ $match: EXTERNAL_ENTRY_MATCH }, {
               $group: {
                 _id: null,
                 totalAmount: { $sum: "$amount" },
@@ -289,15 +301,24 @@ router.get("/", authMiddleware, requirePageAccess("/entry", "/entryhistory"), li
                 deletedAmount: { $sum: { $cond: [{ $eq: ["$status", "deleted"] }, "$amount", 0] } },
               },
             }],
-            categories: [{
+            categories: [{ $match: EXTERNAL_ENTRY_MATCH }, {
               $group: { _id: "$category", count: { $sum: 1 }, amount: { $sum: "$amount" } },
             }],
-            sources: [{
+            sources: [{ $match: EXTERNAL_ENTRY_MATCH }, {
               $group: { _id: "$source", count: { $sum: 1 }, amount: { $sum: "$amount" } },
             }],
-            paymentMethods: [{
+            paymentMethods: [{ $match: EXTERNAL_ENTRY_MATCH }, {
               $group: { _id: "$paymentMethod", count: { $sum: 1 }, amount: { $sum: "$amount" } },
             }],
+            openingCash: [
+              { $match: { classification: CARRY_FORWARD, status: "active" } },
+              { $sort: { createdAt: 1 } },
+              // Over several days only the first opening is a balance of the
+              // period; the next ones are the same money again.
+              { $group: { _id: "$createdAt", count: { $sum: 1 }, amount: { $sum: "$amount" } } },
+              { $sort: { _id: 1 } },
+              { $limit: 1 },
+            ],
           },
         },
       ]),
@@ -351,7 +372,12 @@ router.get("/", authMiddleware, requirePageAccess("/entry", "/entryhistory"), li
         },
         categories: totals.categories,
         sources: totals.sources,
-        paymentMethods: totals.paymentMethods
+        paymentMethods: totals.paymentMethods,
+        openingCash: {
+          count: facet.openingCash?.[0]?.count || 0,
+          amount: facet.openingCash?.[0]?.amount || 0,
+          since: facet.openingCash?.[0]?._id || null
+        }
       },
       filtersApplied: {
         status: status || 'default (active only)',
@@ -542,6 +568,8 @@ router.put("/:id", authMiddleware, requirePageAccess("/entry", "/entryhistory"),
       return res.status(404).json({ error: "Entry not found" });
     }
 
+    if (isCarryForward(originalEntry)) return refuseSystemEntry(res);
+
     // Prevent editing deleted entries
     if (originalEntry.status === "deleted") {
       return res.status(400).json({ 
@@ -686,6 +714,8 @@ router.delete("/:id", authMiddleware, requirePageAccess("/entry", "/entryhistory
       return res.status(404).json({ error: "Entry not found" });
     }
 
+    if (isCarryForward(entry)) return refuseSystemEntry(res);
+
     if (entry.status === "deleted") {
       return res.status(400).json({ error: "Entry is already deleted" });
     }
@@ -740,6 +770,8 @@ router.patch("/:id/restore", authMiddleware, requirePageAccess("/entry", "/entry
       return res.status(404).json({ error: "Entry not found" });
     }
 
+    if (isCarryForward(entry)) return refuseSystemEntry(res);
+
     if (entry.status !== "deleted") {
       return res.status(400).json({ error: "Entry is not deleted" });
     }
@@ -790,7 +822,8 @@ router.get("/stats/daily", authMiddleware, requirePageAccess("/entry", "/entryhi
       {
         $match: {
           createdAt: { $gte: startOfDay, $lte: endOfDay },
-          status: "active"
+          status: "active",
+          ...EXTERNAL_ENTRY_MATCH
         },
       },
       {
@@ -811,7 +844,8 @@ router.get("/stats/daily", authMiddleware, requirePageAccess("/entry", "/entryhi
 
     const entries = await Entry.find({
       createdAt: { $gte: startOfDay, $lte: endOfDay },
-      status: "active"
+      status: "active",
+      ...EXTERNAL_ENTRY_MATCH
     })
     .populate("createdBy", "username email")
     .sort({ createdAt: -1 })
@@ -861,7 +895,7 @@ router.get("/stats/summary", authMiddleware, requirePageAccess("/entry", "/entry
     }
 
     // Add status filter (active only for stats)
-    timeframeFilter.status = "active";
+    Object.assign(timeframeFilter, { status: "active" }, EXTERNAL_ENTRY_MATCH);
 
     const stats = await Entry.aggregate([
       { $match: timeframeFilter },
@@ -1009,7 +1043,7 @@ router.get("/category/:category", authMiddleware, requirePageAccess("/entry", "/
 
     // Add category filter
     timeframeFilter.category = category;
-    timeframeFilter.status = "active";
+    Object.assign(timeframeFilter, { status: "active" }, EXTERNAL_ENTRY_MATCH);
 
     const entries = await Entry.find(timeframeFilter)
       .populate("createdBy", "username email")
@@ -1053,7 +1087,7 @@ router.get("/source/:source", authMiddleware, requirePageAccess("/entry", "/entr
 
     // Add source filter
     timeframeFilter.source = source;
-    timeframeFilter.status = "active";
+    Object.assign(timeframeFilter, { status: "active" }, EXTERNAL_ENTRY_MATCH);
 
     const entries = await Entry.find(timeframeFilter)
       .populate("createdBy", "username email")
@@ -1097,7 +1131,7 @@ router.get("/payment/:method", authMiddleware, requirePageAccess("/entry", "/ent
 
     // Add payment method filter
     timeframeFilter.paymentMethod = method;
-    timeframeFilter.status = "active";
+    Object.assign(timeframeFilter, { status: "active" }, EXTERNAL_ENTRY_MATCH);
 
     const entries = await Entry.find(timeframeFilter)
       .populate("createdBy", "username email")
@@ -1139,7 +1173,7 @@ router.get("/user/me", authMiddleware, requirePageAccess("/entry", "/entryhistor
 
     // Add user filter
     timeframeFilter.createdBy = req.user.userId;
-    timeframeFilter.status = "active";
+    Object.assign(timeframeFilter, { status: "active" }, EXTERNAL_ENTRY_MATCH);
 
     const entries = await Entry.find(timeframeFilter)
       .populate("createdBy", "username email")

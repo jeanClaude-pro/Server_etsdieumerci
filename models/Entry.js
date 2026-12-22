@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { CARRY_FORWARD, EXTERNAL } = require("../utils/entryClassification");
 
 const entrySchema = new mongoose.Schema({
   entryId: {
@@ -17,6 +18,28 @@ const entrySchema = new mongoose.Schema({
   amountUSD: { type: Number, min: 0 },
   amountFC: { type: Number, min: 0 },
   exchangeRate: { type: Number, min: 0 },
+  // New money from outside (default) or yesterday's cash opening the day.
+  // Set by the server only; never read from a request.
+  classification: { type: String, enum: [EXTERNAL, CARRY_FORWARD], default: EXTERNAL },
+  // Opening cash only. createdAt is then the start of the destination day (the
+  // date every history and report uses); postedAt is when it was recorded.
+  carryForward: {
+    type: new mongoose.Schema({
+      closing: { type: mongoose.Schema.Types.ObjectId, ref: "CashClosing", required: true },
+      sourceBusinessDate: { type: String, required: true },
+      destinationBusinessDate: { type: String, required: true },
+      // 1 = original posting, 2+ = after an audited adjustment.
+      sequence: { type: Number, required: true, min: 1 },
+      postedAt: { type: Date, required: true },
+      // Whole declaration, repeated on each currency's entry.
+      physicalCashUSD: { type: Number, required: true, min: 0 },
+      physicalCashFC: { type: Number, required: true, min: 0 },
+      reversedAt: { type: Date, default: null },
+      reversedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+      reversalReason: { type: String, default: "", maxlength: 500 },
+    }, { _id: false }),
+    default: undefined,
+  },
   source: {
     type: String,
     required: true,
@@ -59,7 +82,8 @@ const entrySchema = new mongoose.Schema({
   // Status and audit (following your Sale pattern)
   status: {
     type: String,
-    enum: ["active", "deleted"],
+    // "reversed": opening cash replaced by an audited adjustment.
+    enum: ["active", "deleted", "reversed"],
     default: "active"
   },
   // Creator info
@@ -112,5 +136,16 @@ entrySchema.index({ source: 1 });
 entrySchema.index({ status: 1, createdAt: -1 });
 entrySchema.index({ paymentMethod: 1, createdAt: -1 });
 entrySchema.index({ category: 1, createdAt: -1 });
+// A closing is posted once per currency (and once more per adjustment)…
+entrySchema.index(
+  { "carryForward.closing": 1, enteredCurrency: 1, "carryForward.sequence": 1 },
+  { unique: true, name: "carry_forward_once", partialFilterExpression: { classification: CARRY_FORWARD } }
+);
+// …and a day's opening balance is found directly. Several closings may open
+// the same day (cash of Saturday and Sunday both put back on Monday).
+entrySchema.index(
+  { "carryForward.destinationBusinessDate": 1 },
+  { name: "opening_by_day", partialFilterExpression: { classification: CARRY_FORWARD } }
+);
 
 module.exports = mongoose.model("Entry", entrySchema);

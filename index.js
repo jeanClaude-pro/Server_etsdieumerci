@@ -79,7 +79,9 @@ const apiLimiter = rateLimit({
   // Health probes contain no business data and have their own tiny client-side
   // backoff. Keeping them outside the shared-IP budget avoids false outages
   // for shops behind carrier-grade NAT.
-  skip: (req) => req.path === "/health",
+  // CORS preflights are answered by the browser's own checks: counting them
+  // would halve the budget and turn a 429 into an apparent outage.
+  skip: (req) => req.path === "/health" || req.method === "OPTIONS",
 });
 app.use("/api", apiLimiter);
 // API answers carry live business data: never let a browser or proxy cache them.
@@ -155,6 +157,7 @@ function getMongoUri() {
 const MONGO_URI = getMongoUri();
 
 // ====== Use Routes ======
+app.use(["/api/sales", "/api/entries", "/api/expenses", "/api/approvals"], require("./middleware/cashClosingWatch"));
 app.use("/api/products", require("./routes/products"));
 app.use("/api/sales", require("./routes/sales"));
 app.use("/api/customers", require("./routes/customers"));
@@ -165,6 +168,7 @@ app.use('/api/print', printRoutes);
 app.use("/api/expenses", require("./routes/expenses")); // ✅ Added expense routes
 app.use("/api/exchange-rates", require("./routes/exchangeRates"));
 app.use("/api/entries", require("./routes/entries"));
+app.use("/api/cash-closings", require("./routes/cashClosings"));
 app.use("/api/settings", require("./routes/settings"));
 app.use("/api/analytics", require("./routes/analytics"));
 app.use("/api/creditors", require("./routes/creditors"));
@@ -219,6 +223,8 @@ mongoose
     };
     process.once("SIGTERM", () => void shutdown("SIGTERM"));
     process.once("SIGINT", () => void shutdown("SIGINT"));
+    // An early version of the cash closing allowed one opening per day only.
+    mongoose.connection.collection("entries").dropIndex("one_opening_per_day").catch(() => {});
     // Start the stock ledger for products it does not cover yet (first run
     // after deployment, or products inserted directly into the database).
     // Idempotent, never changes a stock value, and does not delay startup.

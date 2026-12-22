@@ -15,6 +15,8 @@ const {
   calculateNetCash,
   percentChange,
 } = require("../utils/financialCalculations");
+const { EXTERNAL_ENTRY_MATCH } = require("../utils/entryClassification");
+const { computeCashFigures, periodPosition } = require("../utils/cashFlow");
 const {
   VALID_SALE_MATCH,
   saleLineStages,
@@ -128,7 +130,8 @@ async function aggregatePeriod(createdAt) {
       },
     ]).allowDiskUse(true),
     Entry.aggregate([
-      { $match: { createdAt, status: "active" } },
+      // Opening cash carried forward is not new money: never in this total.
+      { $match: { createdAt, status: "active", ...EXTERNAL_ENTRY_MATCH } },
       { $group: { _id: null, count: { $sum: 1 }, amount: { $sum: "$amount" } } },
     ]),
     Expense.aggregate([
@@ -297,6 +300,24 @@ router.get("/summary", async (req, res) => {
   }
 });
 
+// GET /api/analytics/cash-position?from=&to= — physical cash of the period:
+// opening balance (first day only) + movements = closing balance. Beside the
+// net cash of /summary, whose definition does not change.
+router.get("/cash-position", async (req, res) => {
+  try {
+    const range = buildTimeframeFilter(req.query).createdAt;
+    const data = await periodPosition(range, await computeCashFigures(range));
+    res.set("Cache-Control", "no-store");
+    res.json({ success: true, currency: "USD", data });
+  } catch (error) {
+    if (/Invalid date|Invalid year|Invalid month|Start date/.test(error.message)) {
+      return res.status(400).json({ error: error.message });
+    }
+    console.error("Cash position failed:", error?.message || error);
+    res.status(500).json({ error: "Failed to calculate analytics" });
+  }
+});
+
 // ---------------------------------------------------------------------------
 // GET /api/analytics/timeseries?from=YYYY-MM-DD&to=YYYY-MM-DD&granularity=auto|hour|day|week|month
 // One bucket per hour / day / week / month of the period, every bucket present
@@ -413,7 +434,7 @@ router.get("/timeseries", async (req, res) => {
         },
       ]),
       Entry.aggregate([
-        { $match: { createdAt: range, status: "active" } },
+        { $match: { createdAt: range, status: "active", ...EXTERNAL_ENTRY_MATCH } },
         { $group: { _id: bucket, entries: { $sum: "$amount" } } },
       ]),
     ]);
