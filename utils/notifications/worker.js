@@ -40,7 +40,7 @@ async function claimJob(workerId, now = new Date()) {
       $set: { status: "processing", lockedBy: workerId, lockedUntil: new Date(now.getTime() + LEASE_MS) },
       $inc: { attempts: 1 },
     },
-    { sort: { nextAttemptAt: 1 }, new: true }
+    { sort: { nextAttemptAt: 1 }, returnDocument: "after" }
   ).lean();
 }
 

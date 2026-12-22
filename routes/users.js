@@ -240,7 +240,7 @@ router.put("/:userId/phone", async (req, res) => {
     const updated = await User.findByIdAndUpdate(
       target._id,
       phone ? { $set: { phone } } : { $unset: { phone: "" } },
-      { new: true, runValidators: true }
+      { returnDocument: "after", runValidators: true }
     ).select("_id username email phone role isActive");
     res.locals.audit = { resourceId: String(target._id), summary: { target: target.username, before: target.phone || null, after: phone } };
     return res.json(updated);
@@ -305,7 +305,7 @@ router.put("/:userId/password", requireAdmin, async (req, res) => {
     const changed = await User.findOneAndUpdate(
       { _id: target._id, password: target.password },
       { $set: { password: await hashPassword(newPassword), passwordChangedAt: new Date() }, $inc: { tokenVersion: 1 } },
-      { new: true }
+      { returnDocument: "after" }
     ).select("_id");
     if (!changed) {
       return refuse(409, "PASSWORD_CHANGED_ELSEWHERE", "Ce compte vient d'être modifié par une autre demande. Actualisez puis réessayez.");
@@ -354,7 +354,7 @@ router.put("/:userId/role", async (req, res) => {
     const updated = await User.findByIdAndUpdate(
       req.params.userId,
       { $set: { role }, ...(role !== target.role ? { $inc: { tokenVersion: 1 } } : {}) },
-      { new: true }
+      { returnDocument: "after" }
     ).select("_id username email role isActive");
 
     if (updated && role !== target.role) {
@@ -459,7 +459,7 @@ router.put("/:userId/permissions", async (req, res) => {
     const updated = await User.findByIdAndUpdate(
       req.params.userId,
       { permissions },
-      { new: true }
+      { returnDocument: "after" }
     ).select("_id username email role isActive permissions actionPermissions");
 
     res.json(updated);
@@ -490,7 +490,7 @@ router.put("/:userId/actions", async (req, res) => {
     const updated = await User.findByIdAndUpdate(
       req.params.userId,
       { actionPermissions },
-      { new: true }
+      { returnDocument: "after" }
     ).select("_id username email role isActive permissions actionPermissions");
 
     res.json(updated);
@@ -531,7 +531,7 @@ router.put("/:userId/profile", ...requireAdminApproval("user.profile", accountAp
     }
 
     const updated = await User.findByIdAndUpdate(targetId, updateData, {
-      new: true,
+      returnDocument: "after",
     }).select("_id username email role isActive");
 
     res.json(updated);

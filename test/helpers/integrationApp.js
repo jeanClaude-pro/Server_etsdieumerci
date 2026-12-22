@@ -3,15 +3,15 @@
 // own TTL cleaner (which uses the real clock) never interferes.
 const crypto = require("node:crypto");
 const { once } = require("node:events");
-const { mock } = require("node:test");
 const express = require("express");
 const mongoose = require("mongoose");
 const { MongoMemoryReplSet } = require("mongodb-memory-server-core");
+const { replicaSetOptions } = require("./mongodbTestConfig");
 
 async function startIntegrationApp(dbName) {
   process.env.JWT_SECRET = "integration-test-secret-0123456789abcdef";
   process.env.RECEIPT_TOKEN_ENCRYPTION_KEY = crypto.randomBytes(32).toString("base64");
-  const replSet = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: "wiredTiger" } });
+  const replSet = await MongoMemoryReplSet.create(replicaSetOptions());
   await mongoose.connect(replSet.getUri(), { dbName });
 
   const app = express();
@@ -47,18 +47,22 @@ async function startIntegrationApp(dbName) {
     return { status: response.status, headers: response.headers, body: await response.json().catch(() => ({})) };
   }
 
-  let clock = false;
+  const RealDate = global.Date;
+  let clock = null;
   /** Lubumbashi local time, e.g. at("2027-03-01", "18:30"). */
   function at(date, time = "12:00") {
-    const now = new Date(`${date}T${time}:00+02:00`).getTime();
-    if (clock) mock.timers.reset();
-    mock.timers.enable({ apis: ["Date"], now });
-    clock = true;
+    clock = new RealDate(`${date}T${time}:00+02:00`).getTime();
+    global.Date = class TestDate extends RealDate {
+      constructor(...args) { super(...(args.length ? args : [clock])); }
+      static now() { return clock; }
+    };
   }
 
   async function stop() {
-    if (clock) mock.timers.reset();
+    global.Date = RealDate;
+    clock = null;
     await new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); });
+    await require("../../middleware/auditTrail").flushAuditWrites();
     await mongoose.disconnect();
     await replSet.stop();
   }

@@ -128,7 +128,7 @@ router.patch("/:id/review", async (req, res) => {
           "review.note": note,
         },
       },
-      { new: true, projection: { userAgent: 0 } }
+      { returnDocument: "after", projection: { userAgent: 0 } }
     ).lean();
     if (!entry) return res.status(404).json({ success: false, message: "Entrée introuvable" });
     res.json({ success: true, data: entry });

@@ -118,7 +118,7 @@ router.post("/:id/recalculate", async (req, res) => {
           firstPurchaseDate: null,
           lastPurchaseDate: null,
         },
-        { new: true }
+        { returnDocument: "after" }
       );
       
       return res.json(updatedCustomer);
@@ -139,7 +139,7 @@ router.post("/:id/recalculate", async (req, res) => {
         firstPurchaseDate,
         lastPurchaseDate,
       },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!updatedCustomer) {
@@ -178,7 +178,7 @@ router.put("/:id", async (req, res) => {
     const customer = await Customer.findByIdAndUpdate(
       req.params.id,
       updateData,
-      { new: true, runValidators: true }
+      { returnDocument: "after", runValidators: true }
     );
     
     if (!customer) {

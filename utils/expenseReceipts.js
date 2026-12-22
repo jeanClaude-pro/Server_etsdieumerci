@@ -90,7 +90,7 @@ async function printReceipt(ctx, id, key) {
     const updated = await Expense.findOneAndUpdate(
       { _id: expense._id, status: "validated", "payout.status": "to_print", "payout.issue": expense.payout.issue },
       { $set: { "payout.status": "printed", "payout.issue": issue, "payout.printedAt": now, "payout.printedByName": ctx.user.username, "payout.paidAt": null, "payout.paidByName": "" } },
-      { new: true, session, timestamps: false }
+      { returnDocument: "after", session, timestamps: false }
     );
     if (!updated) throw refusePrint(await load(id, session));
     await ExpenseReceipt.create([{
@@ -113,12 +113,12 @@ async function confirmPayout(ctx, value) {
   return runTransaction(async (session) => {
     const now = new Date();
     const paid = { status: "paid", paidAt: now, paidBy: ctx.user._id, paidByName: ctx.user.username };
-    const receipt = await ExpenseReceipt.findOneAndUpdate({ tokenHash, status: "active" }, { $set: paid }, { new: true, session });
+    const receipt = await ExpenseReceipt.findOneAndUpdate({ tokenHash, status: "active" }, { $set: paid }, { returnDocument: "after", session });
     if (receipt) {
       const expense = await Expense.findOneAndUpdate(
         { _id: receipt.expense, status: "validated", "payout.status": "printed", "payout.issue": receipt.issue },
         { $set: { "payout.status": "paid", "payout.paidAt": now, "payout.paidByName": ctx.user.username } },
-        { new: true, session, timestamps: false }
+        { returnDocument: "after", session, timestamps: false }
       );
       if (expense) return expense;
       throw new ReceiptError(410, "EXPENSE_GONE", "Cette dépense a été supprimée ou n'est plus validée : ne remettez pas l'argent");
@@ -158,7 +158,7 @@ async function reopenReceipt(ctx, id, value, { onlyPrinted = false } = {}) {
     const updated = await Expense.findOneAndUpdate(
       { _id: expense._id, "payout.status": expense.payout.status, "payout.issue": expense.payout.issue },
       { $set: { "payout.status": "to_print", "payout.reopenedAt": now, "payout.reopenedByName": ctx.user.username, "payout.reopenReason": reason } },
-      { new: true, session, timestamps: false }
+      { returnDocument: "after", session, timestamps: false }
     );
     if (!updated) throw new ReceiptError(409, "CHANGED_ELSEWHERE", "Ce reçu vient d'être modifié; actualisez puis réessayez");
     await ExpenseReceipt.updateOne(

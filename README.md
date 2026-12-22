@@ -36,8 +36,8 @@ The API listens on `PORT` (default `5000`) under `/api`.
 | `PORT` | no | HTTP port |
 | `SUPER_ADMIN_EMAIL` | no | Protected admin account: hidden from and not editable by other admins |
 | `ADMIN_EMAILS` / `DEFAULT_ADMIN_EMAIL` | no | Who receives expense notifications |
-| `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_SECURE`, `EMAIL_USER`, `EMAIL_PASS`, `EMAIL_FROM` | no | SMTP for notifications |
-| `GMAIL_USER`, `GMAIL_APP_PASSWORD` | no | Gmail transport used by `utils/emailService.js` |
+| `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_SECURE`, `EMAIL_USER`, `EMAIL_PASS`, `EMAIL_FROM` | no | SMTP for expense e-mails; delivery is disabled when credentials are incomplete |
+| `EMAIL_MODE`, `EMAIL_TIMEOUT_MS`, `EMAIL_MAX_RETRIES`, `EMAIL_DEDUPE_WINDOW_MS` | no | Transport (`smtp`, `test`, `disabled`) and bounded delivery controls; automated tests always force the non-network transport |
 | `APP_URL`, `POS_URL` | no | Links written in notification e-mails |
 | `AUDIT_RETENTION_DAYS` | no | Delete audit entries older than N days (TTL index). Empty = keep forever |
 | `AUDIT_BUSINESS_HOURS` | no | Opening hours used to flag off-hours actions, `open-close` in Lubumbashi time (default `6-21`) |
@@ -171,7 +171,7 @@ notification setting is invalid.
 
 ```bash
 npm test                    # unit + architecture tests (in-memory, no MongoDB)
-npm run test:integration    # needs a MongoDB replica set
+npm run test:integration    # downloads a local MongoDB once (scripts/prepareTestMongo.js), then starts temporary replica sets
 ```
 
 ## Own account and password

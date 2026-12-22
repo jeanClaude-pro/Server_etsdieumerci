@@ -5,6 +5,7 @@ const express = require("express");
 const mongoose = require("mongoose");
 const { once } = require("node:events");
 const { MongoMemoryReplSet } = require("mongodb-memory-server-core");
+const { replicaSetOptions } = require("../helpers/mongodbTestConfig");
 
 const Product = require("../../models/Product");
 const StockMovement = require("../../models/StockMovement");
@@ -28,7 +29,7 @@ const tokens = {};
 test.before(async () => {
   process.env.JWT_SECRET = "integration-test-secret-0123456789abcdef";
   process.env.RECEIPT_TOKEN_ENCRYPTION_KEY = crypto.randomBytes(32).toString("base64");
-  replSet = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: "wiredTiger" } });
+  replSet = await MongoMemoryReplSet.create(replicaSetOptions());
   await mongoose.connect(replSet.getUri(), { dbName: "inventory-it" });
   await Promise.all([Product, StockMovement, Sale, User, Customer].map((Model) => Model.init()));
 

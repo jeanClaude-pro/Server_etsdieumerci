@@ -233,7 +233,7 @@ async function updateCustomerData(customerData, saleTotal, session = null) {
       $setOnInsert: { firstPurchaseDate: now },
       $inc: { totalPurchases: 1, totalSpent: Number(saleTotal) },
     },
-    { new: true, upsert: true, runValidators: true, session }
+    { returnDocument: "after", upsert: true, runValidators: true, session }
   );
   return customer._id;
 }
@@ -1399,7 +1399,7 @@ router.post(
             "receiptVerification.approvedAt": approvedAt,
           },
         },
-        { new: true }
+        { returnDocument: "after" }
       )
         .select("+receiptVerification.approvedBy")
         .populate("receiptVerification.approvedBy", "username");
@@ -1473,7 +1473,7 @@ router.post(
           "receiptVerification.exitVerification.verifiedBy": req.user._id,
           "receiptVerification.exitVerification.verifiedAt": verifiedAt,
         },
-      }, { new: true })
+      }, { returnDocument: "after" })
         .select("+receiptVerification.approvedBy +receiptVerification.exitVerification.verifiedBy")
         .populate("receiptVerification.approvedBy", "username")
         .populate("receiptVerification.exitVerification.verifiedBy", "username");
@@ -1751,7 +1751,7 @@ router.post(
         const rejected = await Sale.findOneAndUpdate(
           { _id: current._id, "saleEditApproval._id": current.saleEditApproval._id, "saleEditApproval.status": "pending" },
           { $set: { saleEditApproval: reviewed }, $push: { saleEditApprovalHistory: reviewed } },
-          { new: true, runValidators: true }
+          { returnDocument: "after", runValidators: true }
         );
         if (!rejected) return res.status(409).json({ error: "La demande a déjà été traitée" });
         void enqueueNotification("sale.edit_rejected", {
@@ -1861,7 +1861,7 @@ router.post(
             },
             $push: { editHistory: changeRecord, saleEditApprovalHistory: reviewed },
           },
-          { new: true, runValidators: true, session }
+          { returnDocument: "after", runValidators: true, session }
         );
         if (!saved) throw new HttpError(409, "La demande a déjà été traitée");
         await enqueueNotification("sale.edit_approved", {
@@ -2083,7 +2083,7 @@ router.put("/:id", authMiddleware, requirePageAccess("/sales"), limitRecordToTod
             }
           }
         },
-        { new: true, runValidators: true }
+        { returnDocument: "after", runValidators: true }
       );
 
       return res.json(updatedExpense);
@@ -2220,7 +2220,7 @@ router.put("/:id", authMiddleware, requirePageAccess("/sales"), limitRecordToTod
           "saleEditApproval.status": { $ne: "pending" },
         },
         { $set: { saleEditApproval: approval } },
-        { new: true, runValidators: true }
+        { returnDocument: "after", runValidators: true }
       );
       if (!queuedSale) {
         return res.status(409).json({ error: "La vente a changé; actualisez puis réessayez" });
@@ -2348,7 +2348,7 @@ router.put("/:id", authMiddleware, requirePageAccess("/sales"), limitRecordToTod
             }
           }
         },
-        { new: true, runValidators: true, session }
+        { returnDocument: "after", runValidators: true, session }
       );
 
       const oldCustomerId = currentSale.customerId
@@ -2414,7 +2414,7 @@ router.patch("/:id/complete", authMiddleware, requirePageAccess("/sales"), limit
         completedAt: new Date(),
         completedBy: completedBy || req.user.userId,
       },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!updatedSale) {
@@ -2458,7 +2458,7 @@ router.patch("/:id/pending", authMiddleware, requirePageAccess("/sales"), limitR
         completedAt: null,
         completedBy: null,
       },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!updatedSale) {
@@ -2535,7 +2535,7 @@ router.patch("/:id/void", authMiddleware, requirePageAccess("/sales"), limitReco
           }
         }
       },
-      { new: true, session }
+      { returnDocument: "after", session }
     );
 
     // FIX: Recalculate customer stats after voiding (only for sales and reservations)

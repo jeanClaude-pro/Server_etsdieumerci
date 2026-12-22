@@ -14,7 +14,7 @@ async function consumeAttempt(key, { limit, windowMs, now = new Date() }) {
       resetAt: { $cond: [open, "$resetAt", new Date(now.getTime() + windowMs)] },
     },
   }];
-  const run = () => SecurityThrottle.findOneAndUpdate({ key }, update, { upsert: true, new: true, updatePipeline: true }).lean();
+  const run = () => SecurityThrottle.findOneAndUpdate({ key }, update, { upsert: true, returnDocument: "after", updatePipeline: true }).lean();
   let state;
   try {
     state = await run();

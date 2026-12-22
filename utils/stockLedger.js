@@ -109,7 +109,7 @@ async function applyStockChange({
       $min: { stockTrackedSince: at },
     },
     {
-      new: false,
+      returnDocument: "before",
       session,
       projection: { name: 1, category: 1, unit: 1, stock: 1, status: 1, stockTrackedSince: 1 },
     }
@@ -206,7 +206,7 @@ async function ensureStockBaselines({ runTransaction, logger = console } = {}) {
         const product = await Product.findOneAndUpdate(
           { _id, stockTrackedSince: null },
           { $set: { stockTrackedSince: at } },
-          { new: false, session, timestamps: false, projection: { name: 1, category: 1, unit: 1, stock: 1 } }
+          { returnDocument: "before", session, timestamps: false, projection: { name: 1, category: 1, unit: 1, stock: 1 } }
         ).lean();
         if (!product) return false;
         await StockMovement.insertMany([baselineMovement(product, at)], { session });

@@ -199,7 +199,7 @@ async function change(closing, set, session) {
       reviewRequired: closing.reviewRequired,
     },
     { $set: set },
-    { new: true, runValidators: true, session }
+    { returnDocument: "after", runValidators: true, session }
   ).lean();
   if (!updated) throw new ClosingError(409, "CHANGED_ELSEWHERE", "La clôture vient d'être modifiée; actualisez puis réessayez");
   return updated;
@@ -243,7 +243,7 @@ async function saveDraft(ctx, body) {
     const key = draftKey(businessDate, ctx.user);
     const existing = await CashClosing.findOne({ closingKey: key }).session(session).lean();
     if (existing) {
-      return CashClosing.findOneAndUpdate({ _id: existing._id, status: "draft" }, { $set: declaration }, { new: true, session }).lean();
+      return CashClosing.findOneAndUpdate({ _id: existing._id, status: "draft" }, { $set: declaration }, { returnDocument: "after", session }).lean();
     }
     const [created] = await CashClosing.create([{
       ...declaration, businessDate, closingKey: key, status: "draft", declaredBy: ctx.user._id, declaredByName: ctx.user.username,
@@ -293,7 +293,7 @@ async function submitClosing(ctx, body, submissionKey = null) {
       const draft = await CashClosing.findOneAndUpdate(
         { closingKey: draftKey(businessDate, ctx.user), status: "draft" },
         { $set: values },
-        { new: true, runValidators: true, session }
+        { returnDocument: "after", runValidators: true, session }
       ).lean();
       const saved = draft || (await CashClosing.create([{ ...values, businessDate }], { session }))[0].toObject();
       await addEvent(saved, "submitted", ctx, { after: snapshotOf(saved) }, session);

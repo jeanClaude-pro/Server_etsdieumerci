@@ -6,7 +6,7 @@ const mongoose = require("mongoose");
 const authMiddleware = require("../middleware/auth");
 const { requireAdmin, requirePageAccess } = require("../utils/accessPolicy");
 const { limitHistoryToToday, limitRecordToToday } = require("../utils/historyScope");
-const nodemailer = require("nodemailer");
+const { publicError, sendEmail } = require("../utils/emailService");
 const { normalizeAmountSnapshot } = require("../utils/salePricing");
 const { calculateValidationRate } = require("../utils/financialCalculations");
 const { enqueueNotification } = require("../utils/notifications/service");
@@ -21,15 +21,9 @@ const {
 } = require("../utils/queryHelpers");
 
 // ✅ CREATE EMAIL TRANSPORTER
-const transporter = nodemailer.createTransport({
-  host: process.env.EMAIL_HOST || "smtp.gmail.com",
-  port: process.env.EMAIL_PORT || 587,
-  secure: process.env.EMAIL_SECURE === "true",
-  auth: {
-    user: process.env.EMAIL_USER,
-    pass: process.env.EMAIL_PASS,
-  },
-});
+// Message composition stays with the expense workflow. Transport selection,
+// test isolation, timeouts, retries and deduplication are centralized.
+const transporter = { sendMail: sendEmail };
 
 // ==================== TIME FRAME HELPER FUNCTIONS ====================
 
@@ -243,10 +237,12 @@ async function sendExpenseNotification(expense) {
       `
     };
     
-    await transporter.sendMail(mailOptions);
-    console.log(`New expense notification email sent for ${expense.expenseId}`);
+    const delivery = await transporter.sendMail(mailOptions);
+    if (delivery.status === "sent") console.log(`New expense notification email sent for ${expense.expenseId}`);
+    return delivery;
   } catch (error) {
-    console.error('Error sending expense notification email:', error);
+    console.error("Error sending expense notification email:", publicError(error));
+    return { status: "failed", error: publicError(error) };
   }
 }
 
@@ -310,10 +306,12 @@ async function sendExpenseUpdateNotification(expense, updatedBy, updateReason) {
       `
     };
     
-    await transporter.sendMail(mailOptions);
-    console.log(`Update notification email sent for expense ${expense.expenseId}`);
+    const delivery = await transporter.sendMail(mailOptions);
+    if (delivery.status === "sent") console.log(`Update notification email sent for expense ${expense.expenseId}`);
+    return delivery;
   } catch (error) {
-    console.error('Error sending update notification email:', error);
+    console.error("Error sending update notification email:", publicError(error));
+    return { status: "failed", error: publicError(error) };
   }
 }
 
@@ -377,10 +375,12 @@ async function sendExpenseDeletionNotification(expenseInfo, deletedBy) {
       `
     };
     
-    await transporter.sendMail(mailOptions);
-    console.log(`Deletion notification email sent for expense ${expenseInfo.expenseId}`);
+    const delivery = await transporter.sendMail(mailOptions);
+    if (delivery.status === "sent") console.log(`Deletion notification email sent for expense ${expenseInfo.expenseId}`);
+    return delivery;
   } catch (error) {
-    console.error('Error sending deletion notification email:', error);
+    console.error("Error sending deletion notification email:", publicError(error));
+    return { status: "failed", error: publicError(error) };
   }
 }
 
@@ -786,7 +786,7 @@ router.post("/", authMiddleware, requirePageAccess("/sortie"), async (req, res) 
           const updated = await Creditor.findOneAndUpdate(
             { _id: creditor._id, isActive: true, remainingBalance: { $gte: amountSnapshot.amountUSD } },
             { $inc: { remainingBalance: -amountSnapshot.amountUSD, totalRepaid: amountSnapshot.amountUSD }, $set: { updatedBy: actorId } },
-            { new: true, session }
+            { returnDocument: "after", session }
           );
           if (!updated) throw Object.assign(new Error("Repayment exceeds the available debt"), { status: 409 });
         }
@@ -808,7 +808,7 @@ router.post("/", authMiddleware, requirePageAccess("/sortie"), async (req, res) 
     } finally { await session.endSession(); }
 
     // Send email notification
-    if (!autoValidate) sendExpenseNotification(savedExpense);
+    if (!autoValidate) await sendExpenseNotification(savedExpense);
 
     return res.status(201).json(savedExpense);
   } catch (error) {
@@ -940,7 +940,7 @@ router.patch("/:id/validate", authMiddleware, requirePageAccess("/sortie", "/sor
           const creditor = await Creditor.findOneAndUpdate(
             { _id: current.creditorId, isActive: true, remainingBalance: { $gte: current.amountUSD } },
             { $inc: { remainingBalance: -current.amountUSD, totalRepaid: current.amountUSD }, $set: { updatedBy: actorId } },
-            { new: true, session }
+            { returnDocument: "after", session }
           );
           if (!creditor) throw Object.assign(new Error("Repayment exceeds the available debt or creditor is inactive"), { status: 409 });
           current.repaymentAppliedAt = now;
@@ -1016,7 +1016,7 @@ router.patch("/:id/reject", authMiddleware, requirePageAccess("/sortie", "/sorti
         validatedAt: new Date(),
         notes: updatedNotes
       },
-      { new: true, runValidators: true }
+      { returnDocument: "after", runValidators: true }
     );
     if (updatedExpense) {
       void enqueueNotification("expense.rejected", {
@@ -1144,11 +1144,11 @@ router.put("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"
     const updatedExpense = await Expense.findByIdAndUpdate(
       req.params.id,
       updateData,
-      { new: true, runValidators: true }
+      { returnDocument: "after", runValidators: true }
     );
 
     // Send update notification
-    sendExpenseUpdateNotification(updatedExpense, req.user?.id || "Unknown", sanitizedUpdateReason);
+    await sendExpenseUpdateNotification(updatedExpense, req.user?.id || "Unknown", sanitizedUpdateReason);
     if (updatedExpense) {
       void enqueueNotification("expense.updated", {
         resourceId: updatedExpense._id,
@@ -1204,7 +1204,7 @@ router.delete("/:id/admin", authMiddleware, requirePageAccess("/sortie", "/sorti
     await Expense.findByIdAndDelete(req.params.id);
 
     // Send deletion notification
-    sendExpenseDeletionNotification(deletedExpenseInfo, req.user?.id || "Admin");
+    await sendExpenseDeletionNotification(deletedExpenseInfo, req.user?.id || "Admin");
     void enqueueNotification("expense.deleted", {
       resourceId: expense._id,
       params: { expenseId: expense.expenseId, actor: req.user?.username },

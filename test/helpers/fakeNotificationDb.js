@@ -149,11 +149,11 @@ function installFakeNotificationDb(t, { users = [], extra = [] } = {}) {
       if (doc) {
         const before = clone(doc);
         applyUpdate(doc, update);
-        return clone(options.new ? doc : before);
+        return clone(options.returnDocument === "after" ? doc : before);
       }
       if (!options.upsert) return null;
       const created = collection.insert(upsertDocument(filter, update));
-      return options.new ? clone(created) : null;
+      return options.returnDocument === "after" ? clone(created) : null;
     }));
     t.mock.method(Model, "insertMany", async (docs) => {
       const inserted = [];

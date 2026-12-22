@@ -91,7 +91,7 @@ async function bumpRevision(userId) {
   const state = await NotificationState.findOneAndUpdate(
     { user: userId },
     { $inc: { rev: 1 }, $set: { origin: hub.INSTANCE_ID } },
-    { upsert: true, new: true, projection: { rev: 1 }, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: "after", projection: { rev: 1 }, setDefaultsOnInsert: true }
   ).lean();
   return state?.rev || 0;
 }
@@ -554,7 +554,7 @@ async function markRead(userId, id, config = notificationConfig()) {
   const updated = await Notification.findOneAndUpdate(
     { _id: doc._id, recipient: userId, readAt: null },
     { $set: { readAt: now, expiresAt: new Date(now.getTime() + config.readRetentionMs) } },
-    { new: true, projection: PUBLIC_FIELDS }
+    { returnDocument: "after", projection: PUBLIC_FIELDS }
   ).lean();
   if (!updated) return { ...(await syncState(userId)), item: toClientItem({ ...doc, readAt: now }), changed: false };
   const sync = await announceChange(userId, { ids: [String(doc._id)], read: true });
@@ -575,7 +575,7 @@ async function markUnread(userId, id, config = notificationConfig()) {
   const updated = await Notification.findOneAndUpdate(
     { _id: doc._id, recipient: userId, readAt: { $ne: null } },
     { $set: { readAt: null, expiresAt } },
-    { new: true, projection: PUBLIC_FIELDS }
+    { returnDocument: "after", projection: PUBLIC_FIELDS }
   ).lean();
   if (!updated) return { ...(await syncState(userId)), item: toClientItem({ ...doc, readAt: null }), changed: false };
   const sync = await announceChange(userId, { ids: [String(doc._id)], read: false });
@@ -639,7 +639,7 @@ async function updatePreferences(userId, update) {
   const state = await NotificationState.findOneAndUpdate(
     { user: userId },
     { $set: update },
-    { upsert: true, new: true, projection: { prefs: 1 }, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: "after", projection: { prefs: 1 }, setDefaultsOnInsert: true }
   ).lean();
   return { ...DEFAULT_PREFS, ...(state?.prefs || {}) };
 }

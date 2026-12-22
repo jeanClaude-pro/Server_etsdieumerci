@@ -25,7 +25,10 @@ jobs:
       JEAN_CLIENT_DIR: jean-client
       # The integration suite downloads this local mongod and starts a
       # single-node replica set. No Atlas URI or repository secret is used.
-      MONGOMS_VERSION: 8.2.6
+      # MongoDB 8.0 LTS; keep this in the cache key and test harness.
+      MONGOMS_VERSION: 8.0.15
+      EMAIL_MODE: test
+      EMAIL_MAX_RETRIES: 0
 
     steps:
       - name: Check out repository
@@ -61,6 +64,15 @@ jobs:
       - name: Install locked dependencies
         run: npm ci
 
+      - name: Restore MongoDB test binary
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/mongodb-binaries
+          key: mongodb-${{ runner.os }}-${{ runner.arch }}-${{ env.MONGOMS_VERSION }}-v1
+
+      - name: Prepare and validate MongoDB test binary
+        run: npm run mongodb:prepare
+
       - name: Lint
         run: npm run lint
 
@@ -69,6 +81,10 @@ jobs:
 
       - name: Integration tests (ephemeral MongoDB replica set)
         run: npm run test:integration
+        env:
+          # Preparation above is the only step allowed to download. A cache
+          # miss or corrupt restore therefore fails deterministically here.
+          MONGOMS_RUNTIME_DOWNLOAD: "false"
 
       - name: Audit dependencies
         run: npm audit --audit-level=high

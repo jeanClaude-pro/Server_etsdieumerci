@@ -7,7 +7,9 @@
     "dev": "nodemon index.js",
     "lint": "eslint .",
     "test": "node --test test/*.test.js",
-    "test:integration": "node --test test/integration/*.test.js"
+    "pretest:integration": "node scripts/prepareTestMongo.js",
+    "mongodb:prepare": "node scripts/prepareTestMongo.js",
+    "test:integration": "node --test --test-concurrency=1 test/integration/*.test.js"
   },
   "keywords": [
     "erp"

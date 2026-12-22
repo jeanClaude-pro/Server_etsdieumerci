@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const express = require("express");
+const mongoose = require("mongoose");
 const { once } = require("node:events");
 
 process.env.JWT_SECRET = process.env.JWT_SECRET || "history-scope-test-secret-0123456789abcdef";
@@ -42,6 +43,10 @@ const RECORDS = [
 /** Real routers; the database calls only record the period they were given. */
 async function startServer(t, recordDate = new Date()) {
   mockSessionStore(t);
+  t.mock.method(mongoose, "startSession", async () => ({
+    withTransaction: async (work) => work(),
+    endSession: async () => {},
+  }));
   const periods = [];
   const seen = (filter) => { if (filter?.createdAt) periods.push([filter.createdAt.$gte.getTime(), filter.createdAt.$lte.getTime()]); else periods.push(null); };
   const query = (value) => {
@@ -51,10 +56,22 @@ async function startServer(t, recordDate = new Date()) {
   };
   t.mock.method(User, "findById", (id) => query(Object.values(USERS).find((user) => user._id === String(id)) || null));
   for (const Model of [Sale, Entry, Expense]) {
+    const record = () => ({
+      _id: ID,
+      createdAt: recordDate,
+      status: "pending",
+      expenseType: "normal",
+      notes: "",
+      save: async function save() { return this; },
+    });
     t.mock.method(Model, "find", (filter) => { seen(filter); return query([]); });
     t.mock.method(Model, "countDocuments", async (filter) => { seen(filter); return 0; });
     t.mock.method(Model, "aggregate", async (pipeline) => { seen(pipeline[0].$match); return []; });
-    t.mock.method(Model, "findById", () => query({ _id: ID, createdAt: recordDate }));
+    t.mock.method(Model, "findById", () => query(record()));
+    t.mock.method(Model, "findOne", () => query(record()));
+    t.mock.method(Model, "findByIdAndDelete", async () => record());
+    t.mock.method(Model, "findByIdAndUpdate", () => query(record()));
+    t.mock.method(Model, "findOneAndUpdate", () => query(record()));
   }
   const app = express();
   app.use(express.json());
@@ -154,18 +171,27 @@ test("the administrator keeps every period and every record", async (t) => {
   for (const [method, path] of RECORDS) assert.notEqual((await call(method, path, "admin")).body.code, "TODAY_ONLY", path);
 });
 
-test("the day changes at midnight in Lubumbashi, not at midnight UTC", (t) => {
+test("the day changes at midnight in Lubumbashi, not at midnight UTC", () => {
   const attempt = (date) => {
     let status = 200;
     const res = { locals: {}, status(code) { status = code; return this; }, json() { return this; } };
     limitHistoryToToday({ user: { role: "staff" }, query: { date } }, res, () => {});
     return status;
   };
-  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-19T21:59:59Z") });
-  assert.equal(attempt("2026-12-19"), 200);
-  t.mock.timers.setTime(new Date("2026-12-19T22:00:00Z").getTime());
-  assert.equal(attempt("2026-12-19"), 403);
-  assert.equal(attempt("2026-12-20"), 200);
+  const RealDate = global.Date;
+  let now = new RealDate("2026-12-19T21:59:59Z").getTime();
+  global.Date = class TestDate extends RealDate {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  };
+  try {
+    assert.equal(attempt("2026-12-19"), 200);
+    now = new RealDate("2026-12-19T22:00:00Z").getTime();
+    assert.equal(attempt("2026-12-19"), 403);
+    assert.equal(attempt("2026-12-20"), 200);
+  } finally {
+    global.Date = RealDate;
+  }
 });
 
 test("no history route is left without the rule", () => {

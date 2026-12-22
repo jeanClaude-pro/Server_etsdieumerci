@@ -270,7 +270,7 @@ router.post("/change-password", sessionLimiter, authMiddleware, requirePageAcces
     const changed = await User.findOneAndUpdate(
       { _id: user._id, isActive: true, password: user.password },
       { $set: { password: await hashPassword(newPassword), passwordChangedAt: new Date() }, $inc: { tokenVersion: 1 } },
-      { new: true }
+      { returnDocument: "after" }
     ).select("_id");
     if (!changed) {
       return refuse(409, "PASSWORD_CHANGED_ELSEWHERE", "Le mot de passe vient d'être modifié par une autre demande. Reconnectez-vous.");

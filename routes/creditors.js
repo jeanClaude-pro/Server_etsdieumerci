@@ -44,13 +44,13 @@ router.post("/", async (req, res) => {
 router.put("/:id", async (req, res) => {
   const name = clean(req.body.name);
   if (!name || !["person", "bank", "company"].includes(req.body.type)) return res.status(400).json({ error: "Valid name and type are required" });
-  const creditor = await Creditor.findByIdAndUpdate(req.params.id, { name, type: req.body.type, phone: clean(req.body.phone), address: clean(req.body.address), updatedBy: req.user._id || req.user.id }, { new: true, runValidators: true });
+  const creditor = await Creditor.findByIdAndUpdate(req.params.id, { name, type: req.body.type, phone: clean(req.body.phone), address: clean(req.body.address), updatedBy: req.user._id || req.user.id }, { returnDocument: "after", runValidators: true });
   if (!creditor) return res.status(404).json({ error: "Creditor not found" });
   res.json(creditor);
 });
 
 router.patch("/:id/archive", async (req, res) => {
-  const creditor = await Creditor.findByIdAndUpdate(req.params.id, { isActive: false, updatedBy: req.user._id || req.user.id }, { new: true });
+  const creditor = await Creditor.findByIdAndUpdate(req.params.id, { isActive: false, updatedBy: req.user._id || req.user.id }, { returnDocument: "after" });
   if (!creditor) return res.status(404).json({ error: "Creditor not found" });
   void enqueueNotification("debt.creditor_archived", {
     resourceId: creditor._id,
@@ -69,7 +69,7 @@ router.post("/:id/loans", async (req, res) => {
   try {
     let loan;
     await session.withTransaction(async () => {
-      const creditor = await Creditor.findOneAndUpdate({ _id: req.params.id, isActive: true }, { $inc: { totalBorrowed: snapshot.amountUSD, remainingBalance: snapshot.amountUSD }, $set: { updatedBy: req.user._id || req.user.id } }, { new: true, session });
+      const creditor = await Creditor.findOneAndUpdate({ _id: req.params.id, isActive: true }, { $inc: { totalBorrowed: snapshot.amountUSD, remainingBalance: snapshot.amountUSD }, $set: { updatedBy: req.user._id || req.user.id } }, { returnDocument: "after", session });
       if (!creditor) throw Object.assign(new Error("Active creditor not found"), { status: 404 });
       [loan] = await Loan.create([{ creditorId: creditor._id, ...snapshot, borrowedAt, reference: clean(req.body.reference), note: clean(req.body.note), createdBy: req.user._id || req.user.id }], { session });
       await enqueueNotification("debt.recorded", {

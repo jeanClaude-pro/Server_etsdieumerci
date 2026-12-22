@@ -198,7 +198,8 @@ test("reports and cash are untouched; the code never leaks", async () => {
   ok(await scan(receiptToken));
   ok(await reopen(expense._id));
   assert.deepEqual(await day(), before);
-  await app.settle();
+  const drained = await require("../../middleware/auditTrail").flushAuditWrites();
+  assert.equal(drained.failed, 0);
   const everywhere = JSON.stringify([
     ok(await app.api("GET", "/expenses?limit=100", undefined, admin)), await AuditLog.find({}).lean(),
     ok(await app.api("GET", `/expenses/${expense._id}/history`, undefined, admin)),

@@ -216,8 +216,14 @@ mongoose
       shuttingDown = true;
       console.info(`${signal} received: shutting down`);
       notificationHub.closeAll("shutdown");
-      server.close();
+      // Stop accepting work, then let in-flight responses finish so their
+      // `finish` audit hooks are registered before the journal is drained.
+      const serverClosed = new Promise((resolve) => server.close(resolve));
       await Promise.allSettled([notificationWorker?.stop(), notificationRelay?.stop()]);
+      await serverClosed;
+      const auditResult = await auditTrail.flushAuditWrites();
+      if (auditResult.failed) console.error(`Audit journal: ${auditResult.failed} write(s) failed before shutdown`);
+      await require("./utils/emailService").emailService().close();
       await mongoose.disconnect().catch(() => {});
       process.exit(0);
     };

@@ -5,6 +5,7 @@ const express = require("express");
 const mongoose = require("mongoose");
 const { once } = require("node:events");
 const { MongoMemoryReplSet } = require("mongodb-memory-server-core");
+const { replicaSetOptions } = require("../helpers/mongodbTestConfig");
 
 // End-to-end notification checks on a real single-node replica set: real
 // transactions, real unique/TTL indexes and real query plans, through the
@@ -45,7 +46,7 @@ test.before(async () => {
   }));
   setPushSenderForTests(async (subscription, payload) => { pushed.push({ endpoint: subscription.endpoint, payload: JSON.parse(payload) }); });
 
-  replSet = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: "wiredTiger" } });
+  replSet = await MongoMemoryReplSet.create(replicaSetOptions());
   await mongoose.connect(replSet.getUri(), { dbName: "notifications-it" });
   await Promise.all([Product, Sale, StockMovement, User, Customer, Notification, NotificationState, NotificationOutbox, PushSubscription]
     .map((Model) => Model.init()));

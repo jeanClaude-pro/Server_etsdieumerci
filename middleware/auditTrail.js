@@ -12,6 +12,8 @@ const MAX_STRING = 200;
 const MAX_ARRAY = 20;
 const MAX_DEPTH = 3;
 const MAX_DETAILS_BYTES = 4000;
+const pendingWrites = new Set();
+let failedWrites = 0;
 
 function sanitize(value, depth = 0) {
   if (value === null || value === undefined) return value;
@@ -158,16 +160,34 @@ function auditTrail(req, res, next) {
   res.locals.requestId = crypto.randomUUID();
   res.set("X-Request-Id", res.locals.requestId);
   res.on("finish", () => {
-    setImmediate(() => {
-      record(req, res, startedAt).catch((error) => {
-        console.error("Audit journal write failed:", error.message);
-      });
+    // Register the write immediately when the response finishes. Keeping the
+    // promise in this set lets tests and graceful shutdown drain the journal
+    // before closing MongoDB, without delaying the client response.
+    const write = record(req, res, startedAt).catch((error) => {
+      failedWrites += 1;
+      console.error("Audit journal write failed:", error.message);
+      return { failed: true };
     });
+    pendingWrites.add(write);
+    void write.finally(() => pendingWrites.delete(write));
   });
   next();
+}
+
+async function flushAuditWrites() {
+  let completed = 0;
+  while (pendingWrites.size) {
+    const batch = [...pendingWrites];
+    completed += batch.length;
+    await Promise.allSettled(batch);
+  }
+  const failed = failedWrites;
+  failedWrites = 0;
+  return { completed, failed };
 }
 
 module.exports = auditTrail;
 module.exports.sanitize = sanitize;
 module.exports.outcomeOf = outcomeOf;
 module.exports.shouldRecord = shouldRecord;
+module.exports.flushAuditWrites = flushAuditWrites;

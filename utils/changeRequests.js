@@ -168,7 +168,7 @@ async function rejectChangeRequest(id, admin, note) {
       },
       $unset: { openKey: "" },
     },
-    { new: true }
+    { returnDocument: "after" }
   ).lean();
   if (!reviewed) throw new ApprovalError(409, "Cette demande n'est plus en attente");
   return reviewed;
@@ -191,7 +191,7 @@ async function approveChangeRequest(id, admin, note, { ip } = {}) {
       ],
     },
     { $set: { status: "applying", applyingAt: now } },
-    { new: true }
+    { returnDocument: "after" }
   ).lean();
   if (!claimed) throw new ApprovalError(409, "Cette demande n'est plus en attente");
 
@@ -278,7 +278,7 @@ async function approveChangeRequest(id, admin, note, { ip } = {}) {
       },
       $unset: { openKey: "" },
     },
-    { new: true }
+    { returnDocument: "after" }
   ).lean();
   return { request: approved || { ...claimed, status: "approved" }, result: replayRes.body, entry };
 }

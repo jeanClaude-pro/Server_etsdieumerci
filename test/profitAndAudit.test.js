@@ -229,7 +229,8 @@ test("audit middleware journals mutations and refusals after the response, witho
   await fetch(`${base}/api/analytics/summary`);
   await fetch(`${base}/api/products`);
   await fetch(`${base}/api/users`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: "n@x.cd", password: "TopSecret1", role: "admin" }) });
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  const drained = await auditTrail.flushAuditWrites();
+  assert.equal(drained.failed, 0);
   assert.deepEqual(written.map((entry) => entry.action), ["report.view", "user.create"], "ordinary reads are not journaled");
   assert.equal(written[0].outcome, "denied");
   assert.equal(written[0].suspicious, true);

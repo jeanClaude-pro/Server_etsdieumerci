@@ -668,7 +668,7 @@ router.put("/:id", authMiddleware, requirePageAccess("/entry", "/entryhistory"),
           }
         }
       },
-      { new: true, runValidators: true }
+      { returnDocument: "after", runValidators: true }
     ).populate("createdBy", "username")
      .populate("updatedBy", "username")
      .populate("editHistory.editedBy", "username");
@@ -728,7 +728,7 @@ router.delete("/:id", authMiddleware, requirePageAccess("/entry", "/entryhistory
         deletedBy: req.user.userId,
         deletedAt: new Date()
       },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (deletedEntry) {
@@ -784,7 +784,7 @@ router.patch("/:id/restore", authMiddleware, requirePageAccess("/entry", "/entry
         deletedAt: null,
         updatedBy: req.user.userId
       },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (restoredEntry) {

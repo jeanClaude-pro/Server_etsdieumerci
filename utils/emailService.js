@@ -1,291 +1,122 @@
+const crypto = require("node:crypto");
 const nodemailer = require("nodemailer");
-const User = require("../models/User");
 
-const transporter = nodemailer.createTransport({
-  service: "gmail",
-  auth: {
-    user: process.env.GMAIL_USER,
-    pass: process.env.GMAIL_APP_PASSWORD,
-  },
-});
+const DEFAULT_TIMEOUT_MS = 10_000;
+const DEFAULT_DEDUPE_MS = 10 * 60 * 1000;
+const MAX_RETRIES = 3;
 
-// ✅ CONFIGURATION DE L'ENTREPRISE
-const COMPANY_NAME = "EST. DIEU MERCI";
-const COMPANY_SLOGAN = "Votre Partenaire de Confiance";
-const COMPANY_COLOR = "#1e40af";
-const COMPANY_SECONDARY_COLOR = "#dc2626";
-
-// Fonction DEBUG pour voir tous les utilisateurs
-async function debugAllUsers() {
-  try {
-    console.log("🐛 DEBUG: Recherche de TOUS les utilisateurs...");
-    const allUsers = await User.find({}).select("email username role isActive createdAt");
-    console.log(`🐛 DEBUG: Total utilisateurs dans la base: ${allUsers.length}`);
-    
-    allUsers.forEach((user, index) => {
-      console.log(`🐛 DEBUG [${index + 1}]: ${user.email} | ${user.username} | role: "${user.role}" | actif: ${user.isActive} | créé: ${user.createdAt}`);
-    });
-    
-    return allUsers;
-  } catch (error) {
-    console.error("🐛 DEBUG Erreur:", error);
-    return [];
-  }
+function integer(value, fallback, minimum, maximum) {
+  const parsed = Number.parseInt(value, 10);
+  return Number.isInteger(parsed) && parsed >= minimum && parsed <= maximum ? parsed : fallback;
 }
 
-// Fonction pour obtenir tous les emails des administrateurs - VERSION CORRIGÉE
-async function getAdminEmails() {
-  try {
-    console.log("🔍 Recherche des administrateurs...");
+function recipients(value) {
+  const items = Array.isArray(value) ? value : String(value || "").split(",");
+  return items.map((item) => String(item).trim().toLowerCase())
+    .filter((item, index, values) => item && values.indexOf(item) === index);
+}
 
-    // D'abord, debug complet
-    await debugAllUsers();
+function publicError(error) {
+  return {
+    name: String(error?.name || "Error").slice(0, 80),
+    code: String(error?.code || "EMAIL_DELIVERY_FAILED").slice(0, 80),
+    command: error?.command ? String(error.command).slice(0, 40) : undefined,
+  };
+}
 
-    // Essayer différentes méthodes de recherche
-    console.log("🔍 Méthode 1: Recherche exacte 'admin'");
-    const method1 = await User.find({ 
-      role: "admin",
-      isActive: true 
-    }).select("email username role isActive");
-    console.log(`🔍 Méthode 1 trouvée: ${method1.length} admin(s)`);
+function isTransient(error) {
+  return ["ECONNECTION", "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EDNS", "ESOCKET"].includes(error?.code) ||
+    (Number(error?.responseCode) >= 400 && Number(error?.responseCode) < 500);
+}
 
-    console.log("🔍 Méthode 2: Recherche insensible à la casse");
-    const method2 = await User.find({
-      $or: [
-        { role: "admin" },
-        { role: "Admin" },
-        { role: "ADMIN" }
-      ],
-      isActive: true
-    }).select("email username role isActive");
-    console.log(`🔍 Méthode 2 trouvée: ${method2.length} admin(s)`);
+function defaultMode(env) {
+  // Automated tests are never allowed to opt into a network transport.
+  if (env.NODE_ENV === "test" || env.CI === "true") return "test";
+  if (env.EMAIL_MODE) return String(env.EMAIL_MODE).toLowerCase();
+  return env.EMAIL_HOST && env.EMAIL_USER && env.EMAIL_PASS ? "smtp" : "disabled";
+}
 
-    console.log("🔍 Méthode 3: Tous les rôles admin (même inactifs)");
-    const method3 = await User.find({
-      $or: [
-        { role: "admin" },
-        { role: "Admin" },
-        { role: "ADMIN" }
-      ]
-    }).select("email username role isActive");
-    console.log(`🔍 Méthode 3 trouvée: ${method3.length} admin(s)`);
+function createEmailService({ env = process.env, transport, logger = console, now = () => Date.now() } = {}) {
+  const mode = defaultMode(env);
+  if (!["smtp", "test", "disabled"].includes(mode)) throw new Error("EMAIL_MODE must be smtp, test, or disabled");
 
-    // Utiliser la méthode qui trouve le plus d'admins
-    let adminUsers = method2; // Méthode insensible à la casse par défaut
-    
-    if (method1.length > adminUsers.length) adminUsers = method1;
-    if (method3.length > adminUsers.length) {
-      console.log("🚨 Utilisation des admins même inactifs comme fallback");
-      adminUsers = method3;
+  const timeout = integer(env.EMAIL_TIMEOUT_MS, DEFAULT_TIMEOUT_MS, 1_000, 60_000);
+  const retries = integer(env.EMAIL_MAX_RETRIES, 1, 0, MAX_RETRIES);
+  const dedupeWindow = integer(env.EMAIL_DEDUPE_WINDOW_MS, DEFAULT_DEDUPE_MS, 1_000, 86_400_000);
+  const configuredRecipients = recipients(env.ADMIN_EMAILS || env.DEFAULT_ADMIN_EMAIL);
+  const defaultRecipients = mode === "test" && configuredRecipients.length === 0
+    ? ["integration-admin@example.invalid"]
+    : configuredRecipients;
+  const from = env.EMAIL_FROM || env.EMAIL_USER || (mode === "test" ? "test-sender@example.invalid" : "");
+
+  let mailer = transport;
+  if (!mailer && mode === "test") mailer = nodemailer.createTransport({ jsonTransport: true });
+  if (!mailer && mode === "smtp" && env.EMAIL_HOST && env.EMAIL_USER && env.EMAIL_PASS && from) {
+    mailer = nodemailer.createTransport({
+      host: env.EMAIL_HOST,
+      port: integer(env.EMAIL_PORT, 587, 1, 65_535),
+      secure: env.EMAIL_SECURE === "true",
+      auth: { user: env.EMAIL_USER, pass: env.EMAIL_PASS },
+      connectionTimeout: timeout,
+      greetingTimeout: timeout,
+      socketTimeout: timeout,
+      pool: true,
+      maxConnections: 2,
+      maxMessages: 100,
+    });
+  }
+
+  const delivered = new Map();
+  const fingerprint = (message) => String(message.dedupeKey || crypto.createHash("sha256")
+    .update(JSON.stringify([message.to, message.subject, message.text, message.html]))
+    .digest("base64url"));
+
+  async function send(message = {}) {
+    const requestedRecipients = recipients(message.to);
+    const to = requestedRecipients.length ? requestedRecipients : defaultRecipients;
+    if (mode === "disabled" || !mailer) return { status: "disabled", reason: "email_not_configured" };
+    if (to.length === 0 || !from) return { status: "disabled", reason: "email_addresses_not_configured" };
+
+    const key = fingerprint({ ...message, to });
+    const previous = delivered.get(key);
+    if (previous && now() - previous < dedupeWindow) return { status: "duplicate", dedupeKey: key };
+
+    const options = {
+      from: message.from || from,
+      to,
+      subject: String(message.subject || "").slice(0, 200),
+      ...(message.text ? { text: String(message.text) } : {}),
+      ...(message.html ? { html: String(message.html) } : {}),
+      headers: { ...(message.headers || {}), "X-Application": "ets-dieu-merci" },
+    };
+
+    let lastError;
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      try {
+        const result = await mailer.sendMail(options);
+        delivered.set(key, now());
+        return { status: "sent", dedupeKey: key, messageId: result?.messageId || null, recipients: to.length };
+      } catch (error) {
+        lastError = error;
+        if (attempt >= retries || !isTransient(error)) break;
+        await new Promise((resolve) => setTimeout(resolve, Math.min(250 * 2 ** attempt, 1_000)));
+      }
     }
 
-    console.log(`📧 ${adminUsers.length} administrateur(s) trouvé(s) pour notification:`);
-    adminUsers.forEach(admin => {
-      console.log(`   ✅ ${admin.email} (${admin.username}) - rôle: "${admin.role}" - actif: ${admin.isActive}`);
-    });
-    
-    const adminEmails = adminUsers.map((user) => user.email);
-    return adminEmails;
-  } catch (error) {
-    console.error("❌ Erreur lors de la recherche des administrateurs:", error);
-    return [];
+    logger.error("Email delivery failed", { ...publicError(lastError), attempts: retries + 1 });
+    return { status: "failed", error: publicError(lastError) };
   }
+
+  async function close() {
+    if (typeof mailer?.close === "function") mailer.close();
+  }
+
+  return { mode, send, close };
 }
 
-// Fonction pour envoyer la notification de dépense à tous les administrateurs
-async function sendExpenseNotification(expense) {
-  try {
-    console.log("🔄 Lancement de la notification par email...");
-    
-    // Obtenir tous les emails des administrateurs actifs
-    const adminEmails = await getAdminEmails();
+let defaultService;
+const emailService = () => (defaultService ||= createEmailService());
+const sendEmail = (message) => emailService().send(message);
+const resetEmailServiceForTests = () => { defaultService = undefined; };
 
-    if (adminEmails.length === 0) {
-      console.log("🚨 URGENCE: Aucun administrateur trouvé - tentative d'envoi à un email par défaut");
-      
-      // Fallback d'urgence - envoyer à un email spécifique
-      const emergencyEmail = "votre-email@entreprise.com"; // ⚠️ REMPLACEZ PAR VOTRE EMAIL
-      console.log(`🆘 Envoi d'urgence à: ${emergencyEmail}`);
-      
-      await sendEmailToRecipients(expense, [emergencyEmail]);
-      return;
-    }
-
-    console.log(`✅ Notification envoyée à ${adminEmails.length} administrateur(s)`);
-    await sendEmailToRecipients(expense, adminEmails);
-    
-  } catch (error) {
-    console.error("❌ Échec de l'envoi de la notification de dépense:", error);
-  }
-}
-
-// Fonction séparée pour envoyer l'email
-async function sendEmailToRecipients(expense, recipientEmails) {
-  try {
-    // Formater le montant en devise
-    const formattedAmount = new Intl.NumberFormat("fr-FR", {
-      style: "currency",
-      currency: "USD",
-    }).format(expense.amount);
-
-    // Traduire le statut
-    const statusTranslations = {
-      "pending": "En attente",
-      "validated": "Validée", 
-      "rejected": "Rejetée"
-    };
-    
-    const translatedStatus = statusTranslations[expense.status] || expense.status;
-
-    // Traduire la méthode de paiement
-    const paymentMethodTranslations = {
-      "cash": "Espèces",
-      "card": "Carte",
-      "bank": "Transfert bancaire",
-      "mpesa": "M-Pesa",
-      "other": "Autre"
-    };
-    
-    const translatedPaymentMethod = paymentMethodTranslations[expense.paymentMethod] || expense.paymentMethod;
-
-    // Créer le contenu de l'email
-    const mailOptions = {
-      from: `${COMPANY_NAME} <${process.env.GMAIL_USER}>`,
-      to: recipientEmails.join(", "),
-      subject: `💸 ${COMPANY_NAME} - Nouvelle Dépense Enregistrée - ${expense.reason}`,
-      html: `
-        <!DOCTYPE html>
-        <html lang="fr">
-        <head>
-            <meta charset="UTF-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <title>Nouvelle Dépense - ${COMPANY_NAME}</title>
-        </head>
-        <body style="font-family: 'Segoe UI', Arial, sans-serif; margin: 0; padding: 0; background-color: #f8fafc;">
-            <div style="max-width: 600px; margin: 0 auto; background: white; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);">
-                <!-- En-tête de l'entreprise -->
-                <div style="background: linear-gradient(135deg, ${COMPANY_COLOR}, ${COMPANY_SECONDARY_COLOR}); padding: 30px 20px; text-align: center; color: white;">
-                    <h1 style="margin: 0; font-size: 28px; font-weight: 700;">${COMPANY_NAME}</h1>
-                    <p style="margin: 5px 0 0 0; font-size: 16px; opacity: 0.9;">${COMPANY_SLOGAN}</p>
-                </div>
-
-                <!-- Bannière de notification -->
-                <div style="background: #fef3f2; border-left: 4px solid ${COMPANY_SECONDARY_COLOR}; padding: 20px; margin: 20px;">
-                    <div style="display: flex; align-items: center;">
-                        <div style="background: ${COMPANY_SECONDARY_COLOR}; color: white; border-radius: 50%; width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; margin-right: 15px; font-size: 18px;">
-                            💸
-                        </div>
-                        <div>
-                            <h2 style="margin: 0; color: ${COMPANY_SECONDARY_COLOR}; font-size: 20px;">Nouvelle Dépense Enregistrée</h2>
-                            <p style="margin: 5px 0 0 0; color: #6b7280; font-size: 14px;">Une nouvelle sortie de caisse a été effectuée dans le système</p>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Carte des détails de la dépense -->
-                <div style="padding: 0 25px 25px 25px;">
-                    <div style="background: #f8fafc; border-radius: 8px; padding: 20px; margin-bottom: 20px;">
-                        <h3 style="color: ${COMPANY_COLOR}; margin-top: 0; border-bottom: 2px solid ${COMPANY_COLOR}; padding-bottom: 10px; font-size: 18px;">
-                            📋 Détails de la Transaction
-                        </h3>
-                        
-                        <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
-                            <tr>
-                                <td style="padding: 10px 0; border-bottom: 1px solid #e5e7eb; color: #6b7280; width: 40%;"><strong>🔖 Référence:</strong></td>
-                                <td style="padding: 10px 0; border-bottom: 1px solid #e5e7eb; font-weight: 600;">${expense.expenseId}</td>
-                            </tr>
-                            <tr>
-                                <td style="padding: 10px 0; border-bottom: 1px solid #e5e7eb; color: #6b7280;"><strong>📝 Motif:</strong></td>
-                                <td style="padding: 10px 0; border-bottom: 1px solid #e5e7eb; font-weight: 600;">${expense.reason}</td>
-                            </tr>
-                            <tr>
-                                <td style="padding: 10px 0; border-bottom: 1px solid #e5e7eb; color: #6b7280;"><strong>👤 Bénéficiaire:</strong></td>
-                                <td style="padding: 10px 0; border-bottom: 1px solid #e5e7eb; font-weight: 600;">${expense.recipientName}</td>
-                            </tr>
-                            <tr>
-                                <td style="padding: 10px 0; border-bottom: 1px solid #e5e7eb; color: #6b7280;"><strong>📞 Téléphone:</strong></td>
-                                <td style="padding: 10px 0; border-bottom: 1px solid #e5e7eb; font-weight: 600;">${expense.recipientPhone}</td>
-                            </tr>
-                            <tr>
-                                <td style="padding: 10px 0; border-bottom: 1px solid #e5e7eb; color: #6b7280;"><strong>💰 Montant:</strong></td>
-                                <td style="padding: 10px 0; border-bottom: 1px solid #e5e7eb; font-weight: 600; color: ${COMPANY_SECONDARY_COLOR}; font-size: 16px;">${formattedAmount}</td>
-                            </tr>
-                            <tr>
-                                <td style="padding: 10px 0; border-bottom: 1px solid #e5e7eb; color: #6b7280;"><strong>💳 Mode de paiement:</strong></td>
-                                <td style="padding: 10px 0; border-bottom: 1px solid #e5e7eb; font-weight: 600;">${translatedPaymentMethod}</td>
-                            </tr>
-                            <tr>
-                                <td style="padding: 10px 0; border-bottom: 1px solid #e5e7eb; color: #6b7280;"><strong>👨‍💼 Enregistré par:</strong></td>
-                                <td style="padding: 10px 0; border-bottom: 1px solid #e5e7eb; font-weight: 600;">${expense.recordedBy}</td>
-                            </tr>
-                            <tr>
-                                <td style="padding: 10px 0; border-bottom: 1px solid #e5e7eb; color: #6b7280;"><strong>📊 Statut:</strong></td>
-                                <td style="padding: 10px 0; border-bottom: 1px solid #e5e7eb;">
-                                    <span style="background: #fef3c7; color: #d97706; padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 600;">${translatedStatus}</span>
-                                </td>
-                            </tr>
-                            <tr>
-                                <td style="padding: 10px 0; color: #6b7280;"><strong>📅 Date et heure:</strong></td>
-                                <td style="padding: 10px 0; font-weight: 600;">${new Date(expense.createdAt).toLocaleDateString("fr-FR", { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })} à ${new Date(expense.createdAt).toLocaleTimeString("fr-FR", { hour: '2-digit', minute: '2-digit' })}</td>
-                            </tr>
-                        </table>
-                    </div>
-
-                    <!-- Section des notes -->
-                    ${expense.notes ? `
-                    <div style="background: #f0f9ff; border: 1px solid #bae6fd; border-radius: 8px; padding: 15px; margin-bottom: 20px;">
-                        <h4 style="color: ${COMPANY_COLOR}; margin: 0 0 8px 0; font-size: 16px; display: flex; align-items: center;">
-                            <span style="margin-right: 8px;">📝</span>
-                            Notes Complémentaires
-                        </h4>
-                        <p style="margin: 0; color: #1e40af; font-style: italic; line-height: 1.5;">${expense.notes}</p>
-                    </div>
-                    ` : ''}
-
-                    <!-- Bouton d'action -->
-                    <div style="text-align: center; margin: 25px 0;">
-                        <a href="${process.env.POS_URL || "https://etsdieumerci.netlify.app/login"}/expenses" 
-                           style="background: linear-gradient(135deg, ${COMPANY_COLOR}, ${COMPANY_SECONDARY_COLOR}); color: white; padding: 14px 32px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 15px; display: inline-block; box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1); transition: all 0.3s;">
-                            🔍 Voir le Détail dans le Système
-                        </a>
-                    </div>
-
-                    <!-- Informations de sécurité -->
-                    <div style="background: #fef7ed; border: 1px solid #fed7aa; border-radius: 6px; padding: 15px; margin-top: 20px;">
-                        <p style="margin: 0; color: #ea580c; font-size: 12px; text-align: center;">
-                            🔒 Cette notification a été générée automatiquement. 
-                            Si vous pensez avoir reçu cet email par erreur, veuillez contacter l'administrateur du système.
-                        </p>
-                    </div>
-                </div>
-
-                <!-- Pied de page -->
-                <div style="background: #1f2937; color: #9ca3af; padding: 20px; text-align: center; font-size: 12px;">
-                    <p style="margin: 0 0 10px 0;">
-                        <strong style="color: white;">${COMPANY_NAME}</strong><br>
-                        Système de Gestion des Dépenses
-                    </p>
-                    <p style="margin: 0; line-height: 1.5;">
-                        Cet email a été envoyé automatiquement à tous les administrateurs du système.<br>
-                        © ${new Date().getFullYear()} ${COMPANY_NAME}. Tous droits réservés.
-                    </p>
-                </div>
-            </div>
-        </body>
-        </html>
-      `,
-    };
-
-    // Envoyer l'email
-    await transporter.sendMail(mailOptions);
-    console.log(`✅ ${COMPANY_NAME} - Notification de dépense envoyée à ${recipientEmails.length} administrateur(s): ${recipientEmails.join(', ')}`);
-  } catch (error) {
-    console.error("❌ Échec de l'envoi de l'email:", error);
-    throw error;
-  }
-}
-
-module.exports = {
-  sendExpenseNotification,
-  getAdminEmails,
-};
+module.exports = { createEmailService, emailService, publicError, resetEmailServiceForTests, sendEmail };
