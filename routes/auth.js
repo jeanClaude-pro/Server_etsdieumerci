@@ -10,7 +10,7 @@ const { rateLimit, ipKeyGenerator } = require("express-rate-limit");
 const authMiddleware = require("../middleware/auth");
 const { normalizePhone } = require("../utils/phone");
 const { requirePageAccess } = require("../utils/accessPolicy");
-const { clearAttempts, consumeAttempt, refundAttempt } = require("../utils/securityThrottle");
+const { consumePasswordAttempt } = require("../utils/securityThrottle");
 const {
   BCRYPT_ROUNDS,
   MAX_LENGTH,
@@ -206,13 +206,8 @@ router.post("/verify-password", authMiddleware, verifyPasswordLimiter, async (re
 
 // ------------------------------------------------- own account & password
 //
-// Opened by the Administration page permission ("/admin"), which gives a
-// non-administrator access to their OWN account only. Every other account
-// route stays reserved to administrators (routes/users.js).
-const PASSWORD_WINDOW_MS = 15 * 60 * 1000;
-const PASSWORD_FAILURES_PER_ACCOUNT = 5;
-// Several people may share the shop's internet address.
-const PASSWORD_FAILURES_PER_IP = 20;
+// For administrators only. Everybody else's password is changed by an
+// administrator (PUT /api/users/:id/password in routes/users.js).
 const PASSWORD_FIELDS = ["currentPassword", "newPassword", "confirmPassword"];
 
 router.get("/account", sessionLimiter, authMiddleware, requirePageAccess("/admin"), (req, res) => {
@@ -250,14 +245,9 @@ router.post("/change-password", sessionLimiter, authMiddleware, requirePageAcces
     const problem = passwordProblem(newPassword, req.user);
     if (problem) return refuse(400, problem.code, problem.message);
 
-    const accountKey = `password:account:${req.user._id}`;
-    const ipKey = `password:ip:${ipKeyGenerator(req.ip)}`;
-    const [byAccount, byIp] = await Promise.all([
-      consumeAttempt(accountKey, { limit: PASSWORD_FAILURES_PER_ACCOUNT, windowMs: PASSWORD_WINDOW_MS }),
-      consumeAttempt(ipKey, { limit: PASSWORD_FAILURES_PER_IP, windowMs: PASSWORD_WINDOW_MS }),
-    ]);
-    if (!byAccount.allowed || !byIp.allowed) {
-      const retryAfterSeconds = Math.max(byAccount.allowed ? 0 : byAccount.retryAfterSeconds, byIp.allowed ? 0 : byIp.retryAfterSeconds);
+    const attempt = await consumePasswordAttempt(req.user._id, ipKeyGenerator(req.ip));
+    if (!attempt.allowed) {
+      const { retryAfterSeconds } = attempt;
       res.set("Retry-After", String(retryAfterSeconds));
       return refuse(429, "TOO_MANY_ATTEMPTS", "Too many attempts. Please try again later.", { retryAfterSeconds });
     }
@@ -268,7 +258,7 @@ router.post("/change-password", sessionLimiter, authMiddleware, requirePageAcces
       return refuse(422, "WRONG_CURRENT_PASSWORD", "Le mot de passe actuel est incorrect");
     }
     // Not a guess: only wrong passwords use up the allowance.
-    await Promise.all([clearAttempts(accountKey), refundAttempt(ipKey)]);
+    await attempt.succeeded();
 
     if (await verifyPassword(newPassword, user.password)) {
       return refuse(400, "PASSWORD_UNCHANGED", "Le nouveau mot de passe doit être différent de l'actuel");

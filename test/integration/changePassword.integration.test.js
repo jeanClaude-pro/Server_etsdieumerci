@@ -20,7 +20,7 @@ let address = 0;
 // limits of the API do not interfere with what is being checked.
 test.beforeEach(async () => { address += 1; app.from(`10.0.0.${address}`); await SecurityThrottle.deleteMany({}); });
 
-async function person(role = "cashier_supervisor", permissions = ["/admin"], extra = {}) {
+async function person(role = "admin", permissions = [], extra = {}) {
   n += 1;
   const user = await User.create({ username: `Agent${n}`, email: `agent${n}@it.test`, password: await bcrypt.hash(OLD, 4), role, permissions, ...extra });
   return { id: String(user._id), email: user.email };
@@ -29,6 +29,10 @@ const login = (email, password) => app.api("POST", "/auth/login", { email, passw
 const session = async (email, password = OLD) => ({ token: (await login(email, password)).body.token });
 const change = (who, body = {}, headers) =>
   app.api("POST", "/auth/change-password", { currentPassword: OLD, newPassword: NEW, confirmPassword: NEW, ...body }, who, headers);
+
+/** An administrator (`who`) gives `target` a new password. */
+const reset = (target, who, body = {}) =>
+  app.api("PUT", `/users/${target}/password`, { adminPassword: OLD, newPassword: NEW, confirmPassword: NEW, ...body }, who);
 
 test("changing the password ends every session, and only the new password works", async () => {
   const { id, email } = await person();
@@ -72,7 +76,7 @@ test("wrong, weak, mismatched, reused and malformed requests change nothing", as
   }
   const after = await User.findById(id).select("+password").lean();
   assert.equal(after.password, before);
-  assert.equal(after.role, "cashier_supervisor");
+  assert.equal(after.role, "admin");
   assert.equal((await app.api("GET", "/auth/session", undefined, who)).status, 200, "a mistake does not end the session");
 
   assert.equal((await change(who)).status, 200);
@@ -91,41 +95,108 @@ test("the target is always the session's own account", async () => {
   assert.equal((await login(victim.email, OLD)).status, 200, "the other account is untouched");
 });
 
-test("the page permission is required, and gives a non-administrator nothing but their own account", async () => {
-  const outsider = await person("manager", []);
-  assert.equal((await change(await session(outsider.email))).status, 403);
-  assert.equal((await app.api("GET", "/auth/account", undefined, outsider.id)).status, 403);
-  assert.equal((await app.api("POST", "/auth/change-password", {})).status, 401);
-
-  const other = await person("staff", []);
-  const { id } = await person("cashier_supervisor");
-  const own = await app.api("GET", "/auth/account", undefined, id);
-  assert.equal(own.status, 200);
-  assert.equal(own.body.user.id, id);
-  assert.ok(!JSON.stringify(own.body).includes("$2"), "no hash in the answer");
-  const refused = [
-    ["GET", "/users"], ["POST", "/users", { username: "x", email: "x@x.test", password: "0123456789", role: "admin" }],
-    ["PUT", `/users/${id}/role`, { role: "admin" }], ["PUT", `/users/${id}/permissions`, { permissions: ["/", "/admin"] }],
-    ["PUT", `/users/${id}/actions`, { actionPermissions: ["edit_receipts"] }], ["PUT", `/users/${other.id}/status`, {}],
-    ["PUT", `/users/${other.id}/username`, { username: "pirate" }], ["PUT", `/users/${other.id}/profile`, { username: "pirate" }],
-    ["DELETE", `/users/${other.id}`], ["POST", `/users/${other.id}/revoke-sessions`, {}],
-    ["PUT", "/settings/receipt", { shopName: "x" }], ["GET", "/audit"],
-  ];
-  for (const [method, path, body] of refused) {
-    assert.equal((await app.api(method, path, body, id)).status, 403, `${method} ${path}`);
+test("nobody but an administrator can change a password, even with the old page permission", async () => {
+  for (const [role, permissions] of [["cashier_supervisor", ["/admin"]], ["manager", ["/admin"]], ["inventory_manager", []], ["staff", ["/admin"]]]) {
+    const { id, email } = await person(role, permissions);
+    const who = await session(email);
+    assert.equal((await change(who)).status, 403, role);
+    assert.equal((await app.api("GET", "/auth/account", undefined, who)).status, 403, role);
+    const other = await person("staff");
+    for (const target of [id, other.id]) assert.equal((await reset(target, who)).status, 403, role);
+    assert.equal((await login(email, OLD)).status, 200, "unchanged");
+    assert.equal((await login(other.email, OLD)).status, 200, "unchanged");
   }
-  assert.equal((await User.findById(id)).role, "cashier_supervisor");
+  assert.equal((await app.api("POST", "/auth/change-password", {})).status, 401);
+  assert.equal((await reset((await person("staff")).id, null)).status, 401);
 });
 
-test("an administrator grants and revokes the page; the role's other pages do not move", async () => {
-  const admin = await person("admin", []);
-  const { id } = await person("cashier_supervisor", []);
-  assert.equal((await app.api("GET", "/auth/account", undefined, id)).status, 403);
-  assert.equal((await app.api("PUT", `/users/${id}/permissions`, { permissions: ["/admin"] }, admin.id)).status, 200);
-  assert.equal((await app.api("GET", "/auth/account", undefined, id)).status, 200);
+test("the Administration page can no longer be granted; the role's other pages do not move", async () => {
+  const admin = await person();
+  const { id } = await person("cashier_supervisor");
+  const saved = await app.api("PUT", `/users/${id}/permissions`, { permissions: ["/admin"] }, admin.id);
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.body.permissions, []);
   assert.equal((await app.api("GET", "/entries", undefined, id)).status, 200, "default pages kept");
-  await app.api("PUT", `/users/${id}/permissions`, { permissions: [] }, admin.id);
-  assert.equal((await app.api("GET", "/auth/account", undefined, id)).status, 403);
+});
+
+test("an administrator gives a user a new password: the old one and every session end", async () => {
+  const admin = await person();
+  const user = await person("cashier_supervisor", [], { phone: "+243812345678" });
+  const open = await session(user.email);
+  await PushSubscription.collection.insertOne({ user: (await User.findById(user.id))._id, active: true, endpointHash: `h${user.id}` });
+  await NotificationOutbox.deleteMany({});
+  const done = await reset(user.id, admin.id);
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  assert.deepEqual(done.body, { success: true });
+  assert.equal((await app.api("GET", "/auth/session", undefined, open)).status, 401);
+  assert.equal((await login(user.email, OLD)).status, 401);
+  assert.equal((await login(user.email, NEW)).status, 200);
+  assert.equal((await app.api("POST", "/auth/login", { phone: "+243812345678", password: NEW })).status, 200);
+  assert.equal((await PushSubscription.findOne({ endpointHash: `h${user.id}` }).lean()).active, false);
+  assert.equal((await login(admin.email, OLD)).status, 200, "the administrator's own password does not move");
+  const stored = await User.findById(user.id).select("+password").lean();
+  assert.ok(stored.password.startsWith("hs384:$2") && stored.passwordChangedAt instanceof Date);
+  assert.deepEqual([stored.role, stored.isActive], ["cashier_supervisor", true]);
+
+  await app.settle();
+  const rows = await AuditLog.find({ action: "user.password_reset", resourceId: user.id }).lean();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].details.summary.sessionsInvalidated, true);
+  assert.ok(!("body" in rows[0].details));
+  const jobs = await NotificationOutbox.find({ type: "user.password_reset" }).lean();
+  assert.equal(jobs.length, 1);
+  for (const secret of [OLD, NEW, "hs384:"]) assert.ok(!JSON.stringify([await AuditLog.find({}).lean(), jobs]).includes(secret));
+});
+
+test("a refused reset changes nothing and keeps the administrator signed in", async () => {
+  const admin = await person();
+  const user = await person("staff");
+  const who = await session(admin.email);
+  for (const [body, status, code] of [
+    [{ adminPassword: "pas-le-bon" }, 422, "WRONG_ADMIN_PASSWORD"],
+    [{ adminPassword: undefined }, 400, "INVALID_REQUEST"],
+    [{ confirmPassword: "autre chose" }, 400, "PASSWORD_MISMATCH"],
+    [{ newPassword: "Kx9-zq!", confirmPassword: "Kx9-zq!" }, 400, "PASSWORD_TOO_SHORT"],
+    [{ newPassword: "motdepasse", confirmPassword: "motdepasse" }, 400, "PASSWORD_TOO_COMMON"],
+    [{ role: "admin" }, 400, "INVALID_REQUEST"],
+    [{ newPassword: { $ne: null } }, 400, undefined],
+  ]) {
+    const answer = await reset(user.id, who, body);
+    assert.deepEqual([answer.status, answer.body.code], [status, code], JSON.stringify(body));
+  }
+  assert.equal((await reset(admin.id, who)).body.code, "OWN_ACCOUNT");
+  assert.equal((await reset("a".repeat(24), who)).status, 404);
+  assert.equal((await reset("pas-un-id", who)).status, 400);
+  assert.equal((await login(user.email, OLD)).status, 200);
+  assert.equal((await app.api("GET", "/auth/session", undefined, who)).status, 200);
+});
+
+test("an open administrator screen cannot be used to guess the administrator's password", async () => {
+  const admin = await person();
+  const user = await person("staff");
+  const answers = await Promise.all(Array.from({ length: 8 }, () => reset(user.id, admin.id, { adminPassword: "pas-le-bon" })));
+  assert.equal(answers.filter((answer) => answer.status === 422).length, 5);
+  assert.equal(answers.filter((answer) => answer.status === 429).length, 3);
+  assert.equal((await reset(user.id, admin.id)).status, 429, "even with the right one, for a while");
+  assert.equal((await login(user.email, OLD)).status, 200);
+});
+
+test("of two administrators resetting at once, one succeeds and the other is told", async () => {
+  const [first, second, user] = [await person(), await person(), await person("staff")];
+  const other = "tortue orange dans le brouillard";
+  const answers = await Promise.all([reset(user.id, first.id), reset(user.id, second.id, { newPassword: other, confirmPassword: other })]);
+  const winners = answers.filter((answer) => answer.status === 200);
+  assert.ok(winners.length >= 1);
+  for (const answer of answers) assert.ok([200, 409].includes(answer.status), JSON.stringify(answer.body));
+  const works = await Promise.all([NEW, other].map(async (password) => (await login(user.email, password)).status === 200));
+  assert.equal(works.filter(Boolean).length, 1);
+});
+
+test("a deactivated account stays deactivated after a reset", async () => {
+  const admin = await person();
+  const user = await person("staff", [], { isActive: false });
+  assert.equal((await reset(user.id, admin.id)).status, 200);
+  assert.notEqual((await login(user.email, NEW)).status, 200);
 });
 
 test("a deactivated account cannot change its password", async () => {

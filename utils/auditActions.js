@@ -55,6 +55,9 @@ const CATALOGUE = [
   ["PUT", "/api/expenses/:id", "expense.update", "expenses"],
   ["PATCH", "/api/expenses/:id/validate", "expense.validate", "expenses"],
   ["PATCH", "/api/expenses/:id/reject", "expense.reject", "expenses"],
+  ["POST", "/api/expenses/payout/scan", "expense.payout_confirm", "expenses"],
+  ["POST", "/api/expenses/:id/receipt", "expense.receipt_print", "expenses"],
+  ["POST", "/api/expenses/:id/receipt/reopen", "expense.receipt_reopen", "expenses"],
   ["DELETE", "/api/expenses/:id", "expense.delete", "expenses"],
   ["DELETE", "/api/expenses/:id/admin", "expense.admin_delete", "expenses"],
 
@@ -73,6 +76,7 @@ const CATALOGUE = [
   ["POST", "/api/users", "user.create", "users"],
   ["POST", "/api/users/:id/revoke-sessions", "user.revoke_sessions", "users"],
   ["PUT", "/api/users/:id/username", "user.rename", "users"],
+  ["PUT", "/api/users/:id/password", "user.password_reset", "users"],
   ["PUT", "/api/users/:id/phone", "user.phone_change", "users"],
   ["PUT", "/api/users/:id/role", "user.role_change", "users"],
   ["PUT", "/api/users/:id/status", "user.status_change", "users"],
@@ -139,6 +143,7 @@ const PRIVILEGE_ACTIONS = new Set([
   "user.actions_change",
   // A sign-in identifier: as sensitive as the rights themselves.
   "user.phone_change",
+  "user.password_reset",
 ]);
 
 function normalizeRoute(originalUrl = "") {

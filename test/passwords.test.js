@@ -50,16 +50,16 @@ test("hashes written before the change keep working, and Unicode forms are equiv
   assert.equal(await verifyPassword({ $gt: "" }, accented), false);
 });
 
-test("the Administration page is granted explicitly, never by role, and never replaces the role's pages", () => {
+test("the Administration page belongs to administrators; an old grant opens nothing and hides nothing", () => {
   const manager = { role: "manager", permissions: [] };
   assert.equal(canAccessPage(manager, "/admin"), false);
   const granted = { role: "manager", permissions: ["/admin"] };
-  assert.equal(canAccessPage(granted, "/admin"), true);
+  assert.equal(canAccessPage(granted, "/admin"), false);
   assert.equal(canAccessPage(granted, "/sales"), true, "default pages are kept");
   assert.equal(canAccessPage(granted, "/admin/sale-edit-approvals"), false);
   assert.equal(canAccessPage(granted, "/audit"), false);
   assert.equal(canAccessPage({ role: "staff", permissions: ["/entry", "/admin"] }, "/sales"), false, "custom pages still apply");
-  assert.equal(canAccessPage({ ...granted, isActive: false }, "/admin"), false);
+  assert.equal(canAccessPage({ role: "admin", permissions: ["/sales"] }, "/admin"), true);
 });
 
 test("cash closing is open to the cashier supervisor without opening the reports", () => {

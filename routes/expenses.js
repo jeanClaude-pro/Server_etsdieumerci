@@ -11,6 +11,9 @@ const { normalizeAmountSnapshot } = require("../utils/salePricing");
 const { calculateValidationRate } = require("../utils/financialCalculations");
 const { enqueueNotification } = require("../utils/notifications/service");
 const { requireAdminApproval } = require("../utils/changeRequests");
+const { rateLimit } = require("express-rate-limit");
+const { requireRole } = require("../middleware/security");
+const receipts = require("../utils/expenseReceipts");
 const {
   buildTimeframeFilter: buildBusinessTimeframeFilter,
   paginationMetadata,
@@ -486,7 +489,7 @@ const expenseApproval = {
     resourceType: "expense",
     pages: EXPENSE_PAGES,
     async prepare(req) {
-      if (!req.user?.canValidate) return { status: 403, error: "Insufficient permissions to validate expenses" };
+      if (!req.user?.canValidate) return { status: 403, error: "Seul un administrateur peut valider une dépense" };
       const { expense, problem } = await loadExpenseForRequest(req);
       if (problem) return problem;
       if (expense.status === "validated") return { status: 409, error: "Expense is already validated" };
@@ -504,7 +507,7 @@ const expenseApproval = {
     resourceType: "expense",
     pages: EXPENSE_PAGES,
     async prepare(req) {
-      if (!req.user?.canValidate) return { status: 403, error: "Insufficient permissions to reject expenses" };
+      if (!req.user?.canValidate) return { status: 403, error: "Seul un administrateur peut rejeter une dépense" };
       if (!req.body?.reason) return { status: 400, error: "Rejection reason is required" };
       const { expense, problem } = await loadExpenseForRequest(req);
       if (problem) return problem;
@@ -770,6 +773,7 @@ router.post("/", authMiddleware, requirePageAccess("/sortie"), async (req, res) 
       requestedBy: actorId,
       validatedBy: autoValidate ? sanitizeInput(req.user?.username || actorId) : null,
       validatedAt: autoValidate ? now : null,
+      ...(autoValidate ? { payout: receipts.newPayout() } : {}),
       repaymentAppliedAt: autoValidate && isRepayment ? now : null,
       repaymentAppliedBy: autoValidate && isRepayment ? actorId : null
     };
@@ -820,6 +824,64 @@ router.post("/", authMiddleware, requirePageAccess("/sortie"), async (req, res) 
   }
 });
 
+/** ---------- EXPENSE RECEIPT: PRINTED ONCE, SCANNED ONCE ---------- **/
+function receiptFailure(res, error) {
+  if (error instanceof receipts.ReceiptError) {
+    const { resourceId, ...extra } = error.extra;
+    res.locals.audit = { ...(resourceId ? { resourceId } : {}), summary: { refused: error.code } };
+    return res.status(error.status).json({ code: error.code, error: error.message, message: error.message, ...extra });
+  }
+  if (error?.name === "CastError") return res.status(400).json({ error: "Invalid expense ID" });
+  console.error("Expense receipt error:", error?.name || "Error");
+  return res.status(500).json({ error: "Échec de l'opération sur le reçu", message: "Échec de l'opération sur le reçu" });
+}
+const receiptAudit = (res, expense, summary = {}) => {
+  res.locals.audit = { resourceId: String(expense._id), summary: { expenseId: expense.expenseId, issue: expense.payout?.issue, ...summary } };
+};
+
+const payoutScanLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => String(req.user._id),
+  message: { code: "TOO_MANY_ATTEMPTS", message: "Too many requests. Please try again later." },
+});
+
+// The person who hands over the money, and nobody else. The paper is the
+// proof: a receipt printed yesterday can be scanned today.
+router.post("/payout/scan", authMiddleware, requirePageAccess("/sortiehistory"), requireRole("cashier_supervisor"), payoutScanLimiter, async (req, res) => {
+  try {
+    const expense = await receipts.confirmPayout({ user: req.user }, req.body?.token);
+    receiptAudit(res, expense);
+    res.json({ success: true, expense: receipts.publicExpense(expense), paidAt: expense.payout.paidAt, paidByName: expense.payout.paidByName });
+  } catch (error) {
+    receiptFailure(res, error);
+  }
+});
+
+router.post("/:id/receipt", authMiddleware, requirePageAccess("/sortiehistory"), limitRecordToToday(Expense), async (req, res) => {
+  try {
+    const key = String(req.get("X-Idempotency-Key") || "");
+    if (!/^[A-Za-z0-9_-]{16,128}$/.test(key)) throw new receipts.ReceiptError(400, "INVALID_KEY", "Invalid idempotency key");
+    const { expense, code, replayed } = await receipts.printReceipt({ user: req.user }, req.params.id, key);
+    receiptAudit(res, expense, replayed ? { replayed: true } : {});
+    res.json({ success: true, expense, receiptToken: code });
+  } catch (error) {
+    receiptFailure(res, error);
+  }
+});
+
+router.post("/:id/receipt/reopen", authMiddleware, requireAdmin, limitRecordToToday(Expense), async (req, res) => {
+  try {
+    const { expense, previous } = await receipts.reopenReceipt({ user: req.user }, req.params.id, req.body?.reason);
+    receiptAudit(res, expense, { previous });
+    res.json({ success: true, expense });
+  } catch (error) {
+    receiptFailure(res, error);
+  }
+});
+
 /** ---------- GET EXPENSE BY ID ---------- **/
 router.get("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitRecordToToday(Expense), async (req, res) => {
   try {
@@ -844,7 +906,7 @@ router.patch("/:id/validate", authMiddleware, requirePageAccess("/sortie", "/sor
     
     // Check authorization
     if (req.user && !req.user.canValidate) {
-      return res.status(403).json({ error: "Insufficient permissions to validate expenses" });
+      return res.status(403).json({ error: "Seul un administrateur peut valider une dépense" });
     }
 
     const expense = await Expense.findById(req.params.id);
@@ -891,7 +953,9 @@ router.patch("/:id/validate", authMiddleware, requirePageAccess("/sortie", "/sor
           }, { session });
         }
         current.status = "validated";
-        current.validatedBy = req.user?.username || String(actorId);
+        current.payout = receipts.newPayout();
+        // The administrator who decides, also when the request came from someone else.
+        current.validatedBy = req.approval?.approvedBy || req.user?.username || String(actorId);
         if (validatedBy && req.user?.username && validatedBy !== req.user.username) {
           res.locals.audit = { identityMismatch: true, summary: { claimedValidatedBy: String(validatedBy).slice(0, 80) } };
         }
@@ -921,7 +985,7 @@ router.patch("/:id/reject", authMiddleware, requirePageAccess("/sortie", "/sorti
     
     // Check authorization
     if (req.user && !req.user.canValidate) {
-      return res.status(403).json({ error: "Insufficient permissions to reject expenses" });
+      return res.status(403).json({ error: "Seul un administrateur peut rejeter une dépense" });
     }
 
     const expense = await Expense.findById(req.params.id);
@@ -1074,6 +1138,8 @@ router.put("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"
       updateData.validatedBy = `${existingExpense.validatedBy || "Admin"} (Modified by: ${req.user?.id || "Admin"})`;
       updateData.validatedAt = new Date();
     }
+
+    await receipts.revokeAfterEdit({ user: req.user }, existingExpense, updateData);
 
     const updatedExpense = await Expense.findByIdAndUpdate(
       req.params.id,
@@ -1356,7 +1422,7 @@ router.get("/:id/history", authMiddleware, requirePageAccess("/sortie", "/sortie
     res.json({
       expenseId: expense.expenseId,
       currentStatus: expense.status,
-      history
+      history: [...history, ...(expense.payout ? await receipts.receiptHistory(expense._id) : [])]
     });
   } catch (error) {
     console.error("Error fetching expense history:", error);

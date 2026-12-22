@@ -82,7 +82,7 @@ function evaluateAuditFlags(entry, context = {}) {
   if (entry.action === "auth.login" && entry.statusCode === 403) flags.add("INACTIVE_ACCOUNT");
   if (entry.action === "auth.verify_password" && entry.statusCode === 422) flags.add("PASSWORD_RECHECK_FAILED");
 
-  if (entry.action === "auth.change_password") {
+  if (["auth.change_password", "user.password_reset"].includes(entry.action)) {
     if (entry.statusCode === 422) {
       flags.add("PASSWORD_CHANGE_FAILED");
       if ((context.recentPasswordFailures || 0) + 1 >= THRESHOLDS.loginFailures) flags.add("BRUTE_FORCE");

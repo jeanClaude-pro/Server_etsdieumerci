@@ -221,6 +221,10 @@ const EVENTS = {
     category: "administration", priority: "normal", resource: "user", push: true, dedupe: "occurrence",
     params: ["username", "fromRole", "toRole", "actor"],
   },
+  "user.password_reset": {
+    category: "administration", priority: "normal", resource: "user", push: true, dedupe: "occurrence",
+    params: ["username", "actor"],
+  },
   "user.deactivated": {
     category: "administration", priority: "normal", resource: "user", push: true, dedupe: "occurrence",
     params: ["username", "actor"],

@@ -7,7 +7,7 @@ const { evaluateAuditFlags } = require("../utils/auditRules");
 
 const SECRET_KEY = /pass(word)?|token|secret|cipher|hash|authorization|signature/i;
 // Requests whose body is never journaled, not even masked.
-const BODYLESS_ACTIONS = new Set(["auth.change_password"]);
+const BODYLESS_ACTIONS = new Set(["auth.change_password", "user.password_reset"]);
 const MAX_STRING = 200;
 const MAX_ARRAY = 20;
 const MAX_DEPTH = 3;
@@ -86,11 +86,11 @@ async function countersFor(entry) {
       }).then((count) => { context.recentLoginFailures = count; })
     );
   }
-  if (entry.action === "auth.change_password" && [422, 429].includes(entry.statusCode) && entry.user) {
+  if (BODYLESS_ACTIONS.has(entry.action) && [422, 429].includes(entry.statusCode) && entry.user) {
     tasks.push(
       AuditLog.countDocuments({
         user: entry.user,
-        action: "auth.change_password",
+        action: { $in: [...BODYLESS_ACTIONS] },
         statusCode: { $in: [422, 429] },
         at: { $gte: new Date(now - 15 * 60 * 1000) },
       }).then((count) => { context.recentPasswordFailures = count; })

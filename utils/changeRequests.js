@@ -218,6 +218,8 @@ async function approveChangeRequest(id, admin, note, { ip } = {}) {
     ...requesterDoc,
     id: String(requesterDoc._id),
     userId: String(requesterDoc._id),
+    // Managers can no longer ask for a validation; a request already waiting
+    // can still be decided, by the administrator who is deciding it now.
     canValidate: requesterDoc.role === "admin" || requesterDoc.role === "manager",
     isAdmin: requesterDoc.role === "admin",
   };

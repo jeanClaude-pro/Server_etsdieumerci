@@ -53,7 +53,8 @@ async function authMiddleware(req, res, next) {
 
   req.user = user;
   req.auth = { jti: decoded.jti, exp: decoded.exp };
-  req.user.canValidate = user.role === "admin" || user.role === "manager";
+  // Validating or rejecting an expense is the administrator's decision alone.
+  req.user.canValidate = user.role === "admin";
   req.user.isAdmin = user.role === "admin";
   req.user.id = user._id.toString();
   req.user.userId = user._id.toString();

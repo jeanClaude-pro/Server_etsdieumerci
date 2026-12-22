@@ -38,4 +38,28 @@ async function clearAttempts(key) {
   await SecurityThrottle.deleteOne({ key });
 }
 
-module.exports = { clearAttempts, consumeAttempt, refundAttempt };
+const PASSWORD_WINDOW_MS = 15 * 60 * 1000;
+const PASSWORD_FAILURES_PER_ACCOUNT = 5;
+// Several people may share the shop's internet address.
+const PASSWORD_FAILURES_PER_IP = 20;
+
+/**
+ * One allowance of wrong passwords per administrator, shared by every action
+ * that asks for theirs: changing their own password, or resetting another's.
+ */
+async function consumePasswordAttempt(userId, ip) {
+  const accountKey = `password:account:${userId}`;
+  const ipKey = `password:ip:${ip}`;
+  const states = await Promise.all([
+    consumeAttempt(accountKey, { limit: PASSWORD_FAILURES_PER_ACCOUNT, windowMs: PASSWORD_WINDOW_MS }),
+    consumeAttempt(ipKey, { limit: PASSWORD_FAILURES_PER_IP, windowMs: PASSWORD_WINDOW_MS }),
+  ]);
+  return {
+    allowed: states.every((state) => state.allowed),
+    retryAfterSeconds: Math.max(0, ...states.filter((state) => !state.allowed).map((state) => state.retryAfterSeconds)),
+    // Not a guess: only wrong passwords use up the allowance.
+    succeeded: () => Promise.all([clearAttempts(accountKey), refundAttempt(ipKey)]),
+  };
+}
+
+module.exports = { clearAttempts, consumeAttempt, consumePasswordAttempt, refundAttempt };

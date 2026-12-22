@@ -45,6 +45,7 @@ const TITLES = {
   "verification.manual_override": { fr: "Contrôle de reçus forcé", en: "Receipt control overridden" },
   "user.created": { fr: "Nouveau compte utilisateur", en: "New user account" },
   "user.role_changed": { fr: "Rôle d'utilisateur modifié", en: "User role changed" },
+  "user.password_reset": { fr: "Mot de passe réinitialisé", en: "User password reset" },
   "user.deactivated": { fr: "Compte utilisateur désactivé", en: "User account deactivated" },
   "user.reactivated": { fr: "Compte utilisateur réactivé", en: "User account reactivated" },
   "user.deleted": { fr: "Compte utilisateur supprimé", en: "User account deleted" },

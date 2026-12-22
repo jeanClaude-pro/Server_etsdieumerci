@@ -176,7 +176,7 @@ npm run test:integration    # needs a MongoDB replica set
 
 ## Own account and password
 
-- `GET /api/auth/account`, `POST /api/auth/change-password`: the signed-in account only. Opened by the `/admin` page permission, which gives a non-administrator nothing else.
+- Administrators only. `POST /api/auth/change-password` changes their own password; `PUT /api/users/:id/password` gives another user a new one and requires the administrator's own password. Both end every session of the account. `/admin` can no longer be granted: an old stored permission is ignored.
 - Policy (`utils/passwords.js`): 8 to 128 characters, no common or sequential password, no account identifier (name, e-mail, phone), different from the current one. Existing passwords keep working and never expire.
 - New hashes are `hs384:` + bcrypt(12) of an HMAC-SHA-384 digest, so nothing is cut at bcrypt's 72 bytes. Older bcrypt hashes are still verified. **After the first password change or account creation, do not roll back to a server version without `utils/passwords.js`: it cannot read the new hashes.**
 - 5 wrong attempts per account and 20 per address in 15 minutes, counted in MongoDB (`security_throttles`), so the limit holds across instances.
@@ -185,6 +185,16 @@ npm run test:integration    # needs a MongoDB replica set
 
 - `POST /api/auth/login` accepts `{ phone, password }` or `{ email, password }`. Numbers are stored in international form (`utils/phone.js`) and are unique.
 - Administrators only: `PUT /api/users/:id/phone` (an empty value removes the number); `POST /api/users` accepts an optional `phone`.
+
+## Receipt of a validated expense
+
+Rules in `utils/expenseReceipts.js`; separate from the receipts of sales.
+
+- From its validation, an expense carries `payout`: `to_print` → `printed` → `paid`. `POST /api/expenses/:id/receipt` prints once and returns the code of the QR (`DEP:` + 16 characters); the same `X-Idempotency-Key` finishes a lost answer for 5 minutes. `POST /api/expenses/payout/scan` confirms that the money was given (cashier supervisor only). `POST /api/expenses/:id/receipt/reopen` gives another chance (administrator, with a reason) and cancels the old paper.
+- Only an administrator validates or rejects an expense (403 for everyone else, without creating an approval request). Requests sent by managers before this rule can still be decided.
+- Expenses validated before this feature have no `payout` and keep their previous receipt.
+- The money still counts from the validation: reports and cash closing do not read `payout`.
+- Every print is kept in `expense_receipts`, with a hash of its code.
 
 ## Cash closing
 

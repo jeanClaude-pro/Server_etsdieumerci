@@ -3,7 +3,8 @@ const router = express.Router();
 const User = require("../models/User");
 const authMiddleware = require("../middleware/auth");
 const { validateObjectIdParam } = require("../middleware/security");
-const { PAGE_ROLES } = require("../utils/accessPolicy");
+const { ipKeyGenerator } = require("express-rate-limit");
+const { ADMIN_PATH, PAGE_ROLES, requireAdmin } = require("../utils/accessPolicy");
 const { requireAdminApproval } = require("../utils/changeRequests");
 
 // ==================== ADMINISTRATOR APPROVAL ====================
@@ -48,8 +49,9 @@ const accountApproval = {
     },
   },
 };
-const { hashPassword, passwordProblem } = require("../utils/passwords");
+const { hashPassword, passwordProblem, verifyPassword } = require("../utils/passwords");
 const { normalizePhone } = require("../utils/phone");
+const { consumePasswordAttempt } = require("../utils/securityThrottle");
 const {
   enqueueNotification,
   revokeAllDevices,
@@ -249,6 +251,75 @@ router.put("/:userId/phone", async (req, res) => {
   }
 });
 
+const RESET_FIELDS = ["adminPassword", "newPassword", "confirmPassword"];
+
+/**
+ * Gives a user a new password — administrators only, and the only way for
+ * anyone else's password to change. The administrator confirms with their OWN
+ * password, so a screen left open cannot be used to take over accounts. The
+ * user is signed out everywhere; nothing in the answer or journal is secret.
+ */
+router.put("/:userId/password", requireAdmin, async (req, res) => {
+  const summary = {};
+  const refuse = (status, code, message, extra = {}) => {
+    res.locals.audit = { resourceId: req.params.userId, summary: { ...summary, reason: code } };
+    return res.status(status).json({ code, message, ...extra });
+  };
+  try {
+    const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
+    if (Object.keys(body).some((key) => !RESET_FIELDS.includes(key)) ||
+        RESET_FIELDS.some((key) => typeof body[key] !== "string" || !body[key] || body[key].length > 1024)) {
+      return refuse(400, "INVALID_REQUEST", "Invalid request");
+    }
+    const { adminPassword, newPassword, confirmPassword } = body;
+    if (newPassword !== confirmPassword) {
+      return refuse(400, "PASSWORD_MISMATCH", "Les deux nouveaux mots de passe ne correspondent pas");
+    }
+    if (req.params.userId === req.user._id.toString()) {
+      return refuse(400, "OWN_ACCOUNT", "Pour votre propre mot de passe, utilisez l'onglet « Mon compte »");
+    }
+    const target = await User.findById(req.params.userId).select("+password");
+    if (!target) return refuse(404, "USER_NOT_FOUND", "User not found");
+    summary.target = target.username;
+    if (target.email === SUPER_ADMIN_EMAIL && !isSuperAdmin(req.user)) {
+      return refuse(403, "PROTECTED_ACCOUNT", "Action non autorisée sur ce compte");
+    }
+    const problem = passwordProblem(newPassword, target);
+    if (problem) return refuse(400, problem.code, problem.message);
+
+    const attempt = await consumePasswordAttempt(req.user._id, ipKeyGenerator(req.ip));
+    if (!attempt.allowed) {
+      res.set("Retry-After", String(attempt.retryAfterSeconds));
+      return refuse(429, "TOO_MANY_ATTEMPTS", "Too many attempts. Please try again later.", { retryAfterSeconds: attempt.retryAfterSeconds });
+    }
+    const admin = await User.findOne({ _id: req.user._id, role: "admin", isActive: true }).select("+password");
+    if (!admin || !(await verifyPassword(adminPassword, admin.password))) {
+      // 422, not 401: a mistyped password must not end the administrator's session.
+      return refuse(422, "WRONG_ADMIN_PASSWORD", "Votre mot de passe administrateur est incorrect");
+    }
+    await attempt.succeeded();
+
+    // One atomic write tied to the password just read: of two simultaneous
+    // resets one succeeds and the other is told. Raising tokenVersion in the
+    // same write ends every session of the user.
+    const changed = await User.findOneAndUpdate(
+      { _id: target._id, password: target.password },
+      { $set: { password: await hashPassword(newPassword), passwordChangedAt: new Date() }, $inc: { tokenVersion: 1 } },
+      { new: true }
+    ).select("_id");
+    if (!changed) {
+      return refuse(409, "PASSWORD_CHANGED_ELSEWHERE", "Ce compte vient d'être modifié par une autre demande. Actualisez puis réessayez.");
+    }
+    await revokeAllDevices(target._id, "password_changed");
+    notifyAccountEvent("user.password_reset", target, req);
+    res.locals.audit = { resourceId: String(target._id), summary: { ...summary, sessionsInvalidated: true } };
+    return res.json({ success: true });
+  } catch (error) {
+    console.error("Password reset error:", error?.name || "Error");
+    return res.status(500).json({ message: "Internal server error" });
+  }
+});
+
 // Update user role — admin only
 router.put("/:userId/role", async (req, res) => {
   try {
@@ -373,7 +444,8 @@ router.put("/:userId/permissions", async (req, res) => {
       return res.status(403).json({ message: "Access denied. Admin role required." });
     }
 
-    const permissions = cleanPermissionList(req.body?.permissions, (path) => KNOWN_PAGES.has(path), 50);
+    // "/admin" belongs to the administrator role: it is never stored for anyone.
+    const permissions = cleanPermissionList(req.body?.permissions, (path) => KNOWN_PAGES.has(path), 50)?.filter((path) => path !== ADMIN_PATH);
     if (!permissions) {
       return res.status(400).json({ message: "Permissions must be an array" });
     }

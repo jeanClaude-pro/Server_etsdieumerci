@@ -1,5 +1,20 @@
 const mongoose = require("mongoose");
 
+// Follows the receipt and the handing over of the money, once validated.
+// Absent on expenses validated before this control existed: they keep their
+// previous receipt. Rules in utils/expenseReceipts.js.
+const payoutSchema = new mongoose.Schema({
+  status: { type: String, enum: ["to_print", "printed", "paid"], required: true },
+  issue: { type: Number, default: 0, min: 0 },
+  printedAt: { type: Date, default: null },
+  printedByName: { type: String, default: "" },
+  paidAt: { type: Date, default: null },
+  paidByName: { type: String, default: "" },
+  reopenedAt: { type: Date, default: null },
+  reopenedByName: { type: String, default: "" },
+  reopenReason: { type: String, default: "", maxlength: 500 },
+}, { _id: false });
+
 const expenseSchema = new mongoose.Schema({
   expenseId: {
     type: String,
@@ -65,6 +80,7 @@ const expenseSchema = new mongoose.Schema({
     type: { type: String, enum: ["person", "bank", "company"] }
   },
   requestedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+  payout: { type: payoutSchema, default: undefined },
   repaymentAppliedAt: { type: Date, default: null },
   repaymentAppliedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null }
 }, {

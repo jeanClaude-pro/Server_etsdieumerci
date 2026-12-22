@@ -10,10 +10,9 @@
 //   2. "Admin-only" pages are reserved to administrators.
 //   3. A user with custom page permissions may open exactly those pages.
 //   4. Otherwise the default role list of the page applies.
-//   5. "/admin" can be granted to anyone by an administrator. For a
-//      non-administrator it opens their OWN account and password only (see
-//      routes/auth.js): the page and the administrator's powers are separate.
-//      It adds to the other pages and never replaces a role's default pages.
+//   5. "/admin" is a fixed-role page: accounts and passwords are managed by
+//      administrators alone. An earlier version could grant it to others;
+//      such a stored permission now opens nothing and changes nothing else.
 
 const PAGE_ROLES = Object.freeze({
   "/": ["admin", "manager", "cashier_supervisor", "inventory_manager"], // Nouvelle vente
@@ -36,9 +35,10 @@ const PAGE_ROLES = Object.freeze({
   "/audit": ["admin"],
 });
 
-const OWN_ACCOUNT_PATH = "/admin";
+const ADMIN_PATH = "/admin";
 
 const FIXED_ROLE_PATHS = new Set([
+  ADMIN_PATH,
   "/admin/sale-edit-approvals",
   "/payment-approval",
   "/payment-verification",
@@ -56,8 +56,7 @@ function canAccessPage(user, path) {
   if (ADMIN_ONLY_PATHS.has(path)) return user.role === "admin";
   if (FIXED_ROLE_PATHS.has(path)) return roles.includes(user.role);
   const granted = Array.isArray(user.permissions) ? user.permissions : [];
-  if (path === OWN_ACCOUNT_PATH) return user.role === "admin" || granted.includes(path);
-  const permissions = granted.filter((page) => page !== OWN_ACCOUNT_PATH);
+  const permissions = granted.filter((page) => page !== ADMIN_PATH);
   if (permissions.length > 0) return user.role === "admin" || permissions.includes(path);
   return roles.includes(user.role);
 }
@@ -85,8 +84,8 @@ function requireAdmin(req, res, next) {
 
 module.exports = {
   ADMIN_ONLY_PATHS,
+  ADMIN_PATH,
   FIXED_ROLE_PATHS,
-  OWN_ACCOUNT_PATH,
   PAGE_ROLES,
   canAccessPage,
   requireAdmin,

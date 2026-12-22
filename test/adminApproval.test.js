@@ -170,8 +170,9 @@ test("requests that could never be applied are refused at once", async (t) => {
   const { db, people, call } = await startApi(t);
   const someoneElses = addExpense(db, people.manager._id);
   assert.equal((await call("DELETE", `/expenses/${someoneElses._id}`, "cashier", {})).status, 403);
-  assert.equal((await call("PATCH", `/expenses/${someoneElses._id}/validate`, "cashier", {})).status, 403, "only validators");
-  assert.equal((await call("PATCH", `/expenses/${someoneElses._id}/reject`, "manager", {})).status, 400, "a reason is required");
+  assert.equal((await call("PATCH", `/expenses/${someoneElses._id}/validate`, "cashier", {})).status, 403, "only administrators");
+  assert.equal((await call("PATCH", `/expenses/${someoneElses._id}/validate`, "manager", {})).status, 403, "not even as a request");
+  assert.equal((await call("PATCH", `/expenses/${someoneElses._id}/reject`, "manager", { reason: "non" })).status, 403, "only administrators");
   assert.equal((await call("POST", "/exchange-rates", "cashier", { rate: 3000 })).status, 403);
   assert.equal((await call("POST", "/exchange-rates", "manager", { rate: -1 })).status, 400);
   assert.equal(db.requests.docs.length, 0);
@@ -234,6 +235,8 @@ test("every modification route reachable by a non-administrator is gated or crea
   const NOT_MODIFICATIONS = new Set([
     "POST /sales/", "POST /expenses/", "POST /entries/",
     "POST /sales/receipt/approve", "POST /sales/receipt/verify",
+    // The expense itself does not change: its receipt is printed, then scanned.
+    "POST /expenses/:id/receipt", "POST /expenses/payout/scan",
   ]);
   // Guarded by requireReceiptRole(["admin"]), checked against the source below.
   const ADMIN_ROLE_ROUTES = new Set([

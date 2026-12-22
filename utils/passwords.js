@@ -1,5 +1,5 @@
 // Password policy and hashing, shared by login, account creation and the
-// self-service change.
+// changes made by administrators.
 //
 // bcrypt only reads the first 72 bytes of its input: a longer password would
 // be cut without a word. New hashes therefore feed bcrypt a fixed-length
@@ -90,7 +90,7 @@ function identifiersOf(user = {}) {
 /**
  * Checks a NEW password. Returns null when it is acceptable, otherwise
  * { code, message }. Existing accounts are never locked out: only passwords
- * being set (new account, or own change) go through this.
+ * being set (new account, reset, or an administrator's own change) go through this.
  */
 function passwordProblem(password, user) {
   if (typeof password !== "string" || !password) return { code: "PASSWORD_REQUIRED", message: "Nouveau mot de passe requis" };
@@ -102,7 +102,7 @@ function passwordProblem(password, user) {
   }
   const compact = simplify(password).replace(/[\s._+-]/g, "");
   if (identifiersOf(user).some((value) => compact.includes(value))) {
-    return { code: "PASSWORD_CONTAINS_IDENTIFIER", message: "Le nouveau mot de passe ne doit pas contenir votre nom d'utilisateur ou votre e-mail" };
+    return { code: "PASSWORD_CONTAINS_IDENTIFIER", message: "Le nouveau mot de passe ne doit pas contenir le nom, l'e-mail ou le numéro du compte" };
   }
   if (isCommon(password)) {
     return { code: "PASSWORD_TOO_COMMON", message: "Ce mot de passe est trop courant ou trop facile à deviner" };
