@@ -8,6 +8,16 @@ const { evaluateAuditFlags } = require("../utils/auditRules");
 const SECRET_KEY = /pass(word)?|token|secret|cipher|hash|authorization|signature/i;
 // Requests whose body is never journaled, not even masked.
 const BODYLESS_ACTIONS = new Set(["auth.change_password", "user.password_reset"]);
+// Personal details (date of birth, address…) stay out of the journal.
+const PRIVATE_BODY_ACTIONS = new Set(["user.details_change"]);
+
+function bodyForJournal(req, action) {
+  if (!req.body || typeof req.body !== "object" || BODYLESS_ACTIONS.has(action) || PRIVATE_BODY_ACTIONS.has(action)) return undefined;
+  if (action !== "user.create") return sanitize(req.body);
+  const { details, ...account } = req.body;
+  return sanitize(details === undefined ? account : { ...account, details: "[masqué]" });
+}
+
 const MAX_STRING = 200;
 const MAX_ARRAY = 20;
 const MAX_DEPTH = 3;
@@ -122,7 +132,7 @@ async function record(req, res, startedAt) {
   // An expired session polling the API is noise, not an attack.
   if (method === "GET" && status === 401 && !actor) return;
   const hints = res.locals.audit || {};
-  const body = req.body && typeof req.body === "object" && !BODYLESS_ACTIONS.has(action) ? sanitize(req.body) : undefined;
+  const body = bodyForJournal(req, action);
   const entry = {
     at: new Date(),
     user: actor?._id || null,
@@ -187,6 +197,7 @@ async function flushAuditWrites() {
 }
 
 module.exports = auditTrail;
+module.exports.bodyForJournal = bodyForJournal;
 module.exports.sanitize = sanitize;
 module.exports.outcomeOf = outcomeOf;
 module.exports.shouldRecord = shouldRecord;

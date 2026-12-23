@@ -8,7 +8,7 @@ const Sale = require("../models/Sale");
 const Customer = require("../models/Customer");
 const Product = require("../models/Product");
 const authMiddleware = require("../middleware/auth");
-const { requirePageAccess } = require("../utils/accessPolicy");
+const { canSetPrices, requirePageAccess } = require("../utils/accessPolicy");
 const { limitHistoryToToday, limitRecordToToday } = require("../utils/historyScope");
 const {
   normalizeExchangeRate,
@@ -25,6 +25,8 @@ const { StockChangeError, applyStockChange } = require("../utils/stockLedger");
 const { buildWalkInCustomer } = require("../utils/walkInCustomer");
 const { enqueueNotification } = require("../utils/notifications/service");
 const { requireAdminApproval } = require("../utils/changeRequests");
+const { requestKeyOf } = require("../utils/requestKey");
+const { scanBoard } = require("../utils/scanBoard");
 const { buildScanStatsPipeline, RECEIPT_SCANNER_CUTOFF } = require("../utils/scanStats");
 const {
   createReceiptToken,
@@ -87,8 +89,12 @@ function receiptResult(sale, code, message) {
   return {
     code,
     message,
-    receiptNumber: sale.saleNumber || sale.saleId,
+    // The number printed on the paper and shown in the sales history.
+    receiptNumber: sale.saleId || sale.saleNumber,
     amount: sale.total,
+    customer: sale.customer?.name || "",
+    // What the person at the exit compares with the goods.
+    items: (sale.items || []).map((item) => ({ name: item.name || "", quantity: Number(item.quantity) || 0 })),
     paymentStatus: approval.paymentStatus || "pending",
     approvedBy: approval.approvedBy?.username || null,
     approvedAt: approval.approvedAt || null,
@@ -106,7 +112,9 @@ function safeSaleResponse(sale, receiptToken) {
     delete value.receiptVerification.tokenCiphertext;
     delete value.receiptVerification.invalidatedTokenHashes;
     delete value.receiptVerification.approvedBy;
+    delete value.receiptVerification.approvalKey;
     if (value.receiptVerification.exitVerification) {
+      delete value.receiptVerification.exitVerification.scanKey;
       delete value.receiptVerification.exitVerification.verifiedBy;
     }
     if (value.receiptVerification.manualOverride) {
@@ -675,6 +683,8 @@ router.get("/", authMiddleware, requirePageAccess("/sales"), limitHistoryToToday
               $project: {
                 __v: 0,
                 "receiptVerification.tokenHash": 0,
+                "receiptVerification.approvalKey": 0,
+                "receiptVerification.exitVerification.scanKey": 0,
                 "receiptVerification.tokenCiphertext": 0,
                 "receiptVerification.invalidatedTokenHashes": 0,
                 "receiptVerification.manualOverride.overriddenBy": 0,
@@ -1056,6 +1066,16 @@ router.post("/", authMiddleware, requirePageAccess("/"), async (req, res) => {
         return res.status(400).json({ error: pricingError.message });
       }
 
+      // The screen locks the price for these users; this is what enforces it.
+      const cataloguePrice = pricing.enteredCurrency !== "FC" && product.price > 0 && Math.abs(pricing.price - product.price) < 1e-6;
+      if (!cataloguePrice && !canSetPrices(req.user)) {
+        res.locals.accessDenied = { reason: "price_locked" };
+        return res.status(403).json({
+          code: "PRICE_LOCKED",
+          error: "Votre rôle ne permet pas de modifier les prix : la vente doit se faire au prix du catalogue.",
+        });
+      }
+
       const lineTotal = pricing.price * Number(quantity);
       subtotal += lineTotal;
 
@@ -1303,6 +1323,8 @@ router.get("/reservations/all", authMiddleware, requirePageAccess("/sales"), asy
               $project: {
                 __v: 0,
                 "receiptVerification.tokenHash": 0,
+                "receiptVerification.approvalKey": 0,
+                "receiptVerification.exitVerification.scanKey": 0,
                 "receiptVerification.tokenCiphertext": 0,
                 "receiptVerification.invalidatedTokenHashes": 0,
                 "receiptVerification.approvedBy": 0,
@@ -1366,6 +1388,24 @@ router.get("/reservations/all", authMiddleware, requirePageAccess("/sales"), asy
 
 // ==================== ALL OTHER ROUTES REMAIN EXACTLY THE SAME ====================
 
+// The very scan already recorded, sent again because its answer was lost.
+const sameScan = (key, storedKey, person, req) => Boolean(key && storedKey === key && String(person?._id || person) === String(req.user._id));
+
+/** ---------- RECEIPTS WAITING AND HANDLED TODAY (beside each scanner) ---------- **/
+const BOARD_ROLES = { payment: ["cashier_supervisor", "admin"], exit: ["inventory_manager", "admin"] };
+router.get("/receipt/board/:stage", authMiddleware, async (req, res) => {
+  const roles = Object.hasOwn(BOARD_ROLES, req.params.stage) ? BOARD_ROLES[req.params.stage] : null;
+  if (!roles) return res.status(404).json({ message: "Not found" });
+  if (!roles.includes(req.user.role)) return res.status(403).json({ code: "ACCESS_DENIED", message: "ACCÈS REFUSÉ" });
+  try {
+    res.set("Cache-Control", "no-store");
+    return res.json(await scanBoard(req.params.stage));
+  } catch (error) {
+    console.error("Receipt board error:", error?.name || "Error");
+    return res.status(500).json({ message: "Internal server error" });
+  }
+});
+
 /** ---------- RECEIPT PAYMENT APPROVAL (cashier supervisor/admin only) ---------- **/
 router.post(
   "/receipt/approve",
@@ -1380,6 +1420,7 @@ router.post(
         return res.status(400).json({ code: "INVALID", message: "REÇU INVALIDE" });
       }
 
+      const scanKey = requestKeyOf(req);
       const tokenHash = hashReceiptToken(token);
       const approvedAt = new Date();
       const approved = await Sale.findOneAndUpdate(
@@ -1397,6 +1438,7 @@ router.post(
             "receiptVerification.paymentStatus": "approved",
             "receiptVerification.approvedBy": req.user._id,
             "receiptVerification.approvedAt": approvedAt,
+            ...(scanKey ? { "receiptVerification.approvalKey": scanKey } : {}),
           },
         },
         { returnDocument: "after" }
@@ -1414,7 +1456,7 @@ router.post(
           { "receiptVerification.invalidatedTokenHashes": tokenHash },
         ],
       })
-        .select("+receiptVerification.invalidatedTokenHashes +receiptVerification.approvedBy")
+        .select("+receiptVerification.invalidatedTokenHashes +receiptVerification.approvedBy +receiptVerification.approvalKey")
         .populate("receiptVerification.approvedBy", "username");
 
       if (!existing) {
@@ -1432,10 +1474,14 @@ router.post(
         return res.status(410).json({ code: "CANCELLED", message: "REÇU ANNULÉ" });
       }
       if (existing.receiptVerification?.paymentStatus === "approved") {
+        if (sameScan(scanKey, existing.receiptVerification.approvalKey, existing.receiptVerification.approvedBy, req)) {
+          return res.json(receiptResult(existing, "APPROVED", "PAIEMENT APPROUVÉ"));
+        }
         return res.json(receiptResult(existing, "ALREADY_APPROVED", "DÉJÀ PAYÉ / DÉJÀ VALIDÉ"));
       }
       return res.status(409).json({ code: "INVALID", message: "REÇU INVALIDE" });
     } catch (error) {
+      if (error?.status === 400) return res.status(400).json({ code: "INVALID", message: error.message });
       console.error("Receipt approval error:", error);
       return res.status(500).json({ code: "ERROR", message: "Échec de la validation du paiement" });
     }
@@ -1456,9 +1502,10 @@ router.post(
         return res.status(400).json({ code: "INVALID", message: "REÇU INVALIDE" });
       }
 
+      const scanKey = requestKeyOf(req);
       const tokenHash = hashReceiptToken(token);
       const verifiedAt = new Date();
-      const verified = await Sale.findOneAndUpdate({
+      const letOut = () => Sale.findOneAndUpdate({
         type: "sale",
         status: { $nin: ["voided", "corrected"] },
         "receiptVerification.tokenHash": tokenHash,
@@ -1472,15 +1519,16 @@ router.post(
           "receiptVerification.exitVerification.verified": true,
           "receiptVerification.exitVerification.verifiedBy": req.user._id,
           "receiptVerification.exitVerification.verifiedAt": verifiedAt,
+          ...(scanKey ? { "receiptVerification.exitVerification.scanKey": scanKey } : {}),
         },
       }, { returnDocument: "after" })
         .select("+receiptVerification.approvedBy +receiptVerification.exitVerification.verifiedBy")
         .populate("receiptVerification.approvedBy", "username")
         .populate("receiptVerification.exitVerification.verifiedBy", "username");
 
-      if (verified) {
-        return res.json(receiptResult(verified, "APPROVED", "PAIEMENT APPROUVÉ — SORTIE AUTORISÉE"));
-      }
+      const exitAllowed = (sale) => res.json(receiptResult(sale, "APPROVED", "PAIEMENT APPROUVÉ — SORTIE AUTORISÉE"));
+      const verified = await letOut();
+      if (verified) return exitAllowed(verified);
 
       const sale = await Sale.findOne({
         $or: [
@@ -1488,7 +1536,7 @@ router.post(
           { "receiptVerification.invalidatedTokenHashes": tokenHash },
         ],
       })
-        .select("+receiptVerification.invalidatedTokenHashes +receiptVerification.approvedBy +receiptVerification.exitVerification.verifiedBy")
+        .select("+receiptVerification.invalidatedTokenHashes +receiptVerification.approvedBy +receiptVerification.exitVerification.verifiedBy +receiptVerification.exitVerification.scanKey")
         .populate("receiptVerification.approvedBy", "username")
         .populate("receiptVerification.exitVerification.verifiedBy", "username");
 
@@ -1507,6 +1555,12 @@ router.post(
         return res.status(410).json({ code: "CANCELLED", message: "REÇU ANNULÉ" });
       }
       if (sale.receiptVerification?.paymentStatus === "approved") {
+        const exit = sale.receiptVerification.exitVerification;
+        if (!exit?.verified) {
+          // Paid between the two reads: the goods may go out after all.
+          const late = await letOut();
+          if (late) return exitAllowed(late);
+        } else if (sameScan(scanKey, exit.scanKey, exit.verifiedBy, req)) return exitAllowed(sale);
         return res.json(receiptResult(sale, "ALREADY_VERIFIED", "DÉJÀ CONTRÔLÉ À LA SORTIE"));
       }
       return res.json(receiptResult(
@@ -1515,6 +1569,7 @@ router.post(
         "PAIEMENT NON ENCORE APPROUVÉ — SORTIE NON AUTORISÉE"
       ));
     } catch (error) {
+      if (error?.status === 400) return res.status(400).json({ code: "INVALID", message: error.message });
       console.error("Receipt verification error:", error);
       return res.status(500).json({ code: "ERROR", message: "Échec du contrôle du paiement" });
     }

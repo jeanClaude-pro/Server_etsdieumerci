@@ -199,7 +199,8 @@ test("no history route is left without the rule", () => {
     const router = require(`../routes/${name}`);
     for (const { route } of router.stack.filter((layer) => layer.route)) {
       const reads = route.methods.get || /^\/:id/.test(route.path);
-      const exempt = /permissions\/me|reservations|test\/email|edit-approvals\/pending/.test(route.path);
+      // receipt/board accepts no period: it only ever reads the current day (scanBoard.test.js).
+      const exempt = /permissions\/me|reservations|test\/email|edit-approvals\/pending|receipt\/board/.test(route.path);
       if (!reads || exempt) continue;
       const source = route.stack.map((layer) => layer.handle.toString()).join("\n");
       assert.match(source, /history_period|history_record/, `${name} ${route.path}`);

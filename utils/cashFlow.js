@@ -147,6 +147,36 @@ function expensesPipeline(range) {
   ];
 }
 
+// An expense counts from its validation, the banknotes leave when its receipt
+// is scanned. Between the two, the drawer and the calculation differ by exactly
+// these amounts. They EXPLAIN a difference and change no figure. Expenses
+// validated before the receipt control have no `payout` and never appear.
+function handoverPipeline(range) {
+  const cashExpense = { status: "validated", $or: [{ paymentMethod: "cash" }, { paymentMethod: null }] };
+  return [
+    {
+      $match: {
+        $and: [cashExpense, {
+          $or: [
+            { createdAt: range, "payout.status": { $in: ["to_print", "printed"] } },
+            { createdAt: range, "payout.paidAt": { $gt: range.$lte } },
+            { createdAt: { $lt: range.$gte }, "payout.status": "paid", "payout.paidAt": range },
+          ],
+        }],
+      },
+    },
+    { $set: RECORD_AMOUNTS },
+    {
+      $facet: {
+        // Of this period, money not yet given: still in the drawer (surplus).
+        toHandOver: [{ $match: { createdAt: range } }, { $group: totals }],
+        // Of an earlier day, money given now: gone from the drawer (shortage).
+        earlierHandedOver: [{ $match: { createdAt: { $lt: range.$gte } } }, { $group: totals }],
+      },
+    },
+  ];
+}
+
 const line = (rows) => {
   const row = rows?.[0] || ZERO;
   return { count: row.count, usd: row.usd, nativeUSD: row.nativeUSD, nativeFC: row.nativeFC };
@@ -169,15 +199,17 @@ async function computeCashFigures(range, { session } = {}) {
     () => run(Entry, entriesPipeline(range)),
     () => run(Entry, openingPipeline(range)),
     () => run(Expense, expensesPipeline(range)),
+    () => run(Expense, handoverPipeline(range)),
   ];
   const results = [];
   if (session) for (const job of jobs) results.push(await job());
   else results.push(...await Promise.all(jobs.map((job) => job())));
 
-  const [saleRows, entryRows, openingDays, expenseRows] = results;
+  const [saleRows, entryRows, openingDays, expenseRows, handoverRows] = results;
   const saleFacet = saleRows[0] || {};
   const entryFacet = entryRows[0] || {};
   const expenseFacet = expenseRows[0] || {};
+  const handoverFacet = handoverRows?.[0] || {};
   const recorded = line(saleFacet.recorded);
   const entries = line(entryFacet.all);
   const expenses = line(expenseFacet.validated);
@@ -214,6 +246,10 @@ async function computeCashFigures(range, { session } = {}) {
       nonCashSales: clean(line(saleFacet.nonCash)),
       nonCashEntries: clean(line(entryFacet.nonCash)),
       nonCashExpenses: clean(line(expenseFacet.nonCash)),
+    },
+    handover: {
+      toHandOver: clean(line(handoverFacet.toHandOver)),
+      earlierHandedOver: clean(line(handoverFacet.earlierHandedOver)),
     },
     openingKnown: Boolean(first),
     openingDays: openingDays.map((row) => row._id),
@@ -268,4 +304,4 @@ async function periodPosition(range, figures) {
   };
 }
 
-module.exports = { CALCULATION_VERSION, computeCashFigures, periodPosition };
+module.exports = { CALCULATION_VERSION, computeCashFigures, handoverPipeline, periodPosition };

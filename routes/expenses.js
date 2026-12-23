@@ -7,6 +7,7 @@ const authMiddleware = require("../middleware/auth");
 const { requireAdmin, requirePageAccess } = require("../utils/accessPolicy");
 const { limitHistoryToToday, limitRecordToToday } = require("../utils/historyScope");
 const { publicError, sendEmail } = require("../utils/emailService");
+const { requestKeyOf, withoutRequestKey } = require("../utils/requestKey");
 const { normalizeAmountSnapshot } = require("../utils/salePricing");
 const { calculateValidationRate } = require("../utils/financialCalculations");
 const { enqueueNotification } = require("../utils/notifications/service");
@@ -742,6 +743,12 @@ router.post("/", authMiddleware, requirePageAccess("/sortie"), async (req, res) 
 
     const normalizedPM = normalizePaymentMethod(paymentMethod);
 
+    const requestKey = requestKeyOf(req);
+    // An answer lost on the way: the same expense is recorded once.
+    const recorded = () => Expense.findOne({ requestedBy: req.user._id, requestKey });
+    const previous = requestKey ? await recorded() : null;
+    if (previous) return res.status(200).json(previous);
+
     // Generate unique expense ID
     const expenseId = `EXP-${Date.now()}-${Math.random()
       .toString(36)
@@ -771,6 +778,7 @@ router.post("/", authMiddleware, requirePageAccess("/sortie"), async (req, res) 
       creditorId: creditor?._id || null,
       creditorSnapshot: creditor ? { name: creditor.name, type: creditor.type } : undefined,
       requestedBy: actorId,
+      ...(requestKey ? { requestKey } : {}),
       validatedBy: autoValidate ? sanitizeInput(req.user?.username || actorId) : null,
       validatedAt: autoValidate ? now : null,
       ...(autoValidate ? { payout: receipts.newPayout() } : {}),
@@ -805,12 +813,16 @@ router.post("/", authMiddleware, requirePageAccess("/sortie"), async (req, res) 
           actor: actorId,
         }, { session });
       });
+    } catch (saveError) {
+      const winner = saveError?.code === 11000 && requestKey ? await recorded() : null;
+      if (!winner) throw saveError;
+      return res.status(200).json(winner);
     } finally { await session.endSession(); }
 
     // Send email notification
     if (!autoValidate) await sendExpenseNotification(savedExpense);
 
-    return res.status(201).json(savedExpense);
+    return res.status(201).json(withoutRequestKey(savedExpense));
   } catch (error) {
     console.error("Error creating expense:", error);
     if (error.name === "ValidationError") {
@@ -832,6 +844,7 @@ function receiptFailure(res, error) {
     return res.status(error.status).json({ code: error.code, error: error.message, message: error.message, ...extra });
   }
   if (error?.name === "CastError") return res.status(400).json({ error: "Invalid expense ID" });
+  if (error?.status === 400) return res.status(400).json({ code: "INVALID_KEY", error: error.message, message: error.message });
   console.error("Expense receipt error:", error?.name || "Error");
   return res.status(500).json({ error: "Échec de l'opération sur le reçu", message: "Échec de l'opération sur le reçu" });
 }
@@ -852,7 +865,7 @@ const payoutScanLimiter = rateLimit({
 // proof: a receipt printed yesterday can be scanned today.
 router.post("/payout/scan", authMiddleware, requirePageAccess("/sortiehistory"), requireRole("cashier_supervisor"), payoutScanLimiter, async (req, res) => {
   try {
-    const expense = await receipts.confirmPayout({ user: req.user }, req.body?.token);
+    const expense = await receipts.confirmPayout({ user: req.user }, req.body?.token, requestKeyOf(req));
     receiptAudit(res, expense);
     res.json({ success: true, expense: receipts.publicExpense(expense), paidAt: expense.payout.paidAt, paidByName: expense.payout.paidByName });
   } catch (error) {

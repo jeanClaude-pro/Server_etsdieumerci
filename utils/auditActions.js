@@ -78,6 +78,7 @@ const CATALOGUE = [
   ["PUT", "/api/users/:id/username", "user.rename", "users"],
   ["PUT", "/api/users/:id/password", "user.password_reset", "users"],
   ["PUT", "/api/users/:id/phone", "user.phone_change", "users"],
+  ["PUT", "/api/users/:id/details", "user.details_change", "users"],
   ["PUT", "/api/users/:id/role", "user.role_change", "users"],
   ["PUT", "/api/users/:id/status", "user.status_change", "users"],
   ["DELETE", "/api/users/:id", "user.delete", "users"],

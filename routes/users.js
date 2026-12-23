@@ -51,6 +51,7 @@ const accountApproval = {
 };
 const { hashPassword, passwordProblem, verifyPassword } = require("../utils/passwords");
 const { normalizePhone } = require("../utils/phone");
+const { changedDetails, parseUserDetails } = require("../utils/userDetails");
 const { consumePasswordAttempt } = require("../utils/securityThrottle");
 const {
   enqueueNotification,
@@ -59,6 +60,8 @@ const {
 } = require("../utils/notifications/service");
 
 const KNOWN_PAGES = new Set(Object.keys(PAGE_ROLES));
+// What the administrators' list receives; nobody else gets the details.
+const ADMIN_FIELDS = "_id username email phone role isActive permissions actionPermissions createdAt details";
 const ACTION_KEY = /^[a-z][a-z0-9_]{1,48}$/;
 
 // Only known page paths / well-formed action keys are stored; anything else
@@ -116,9 +119,7 @@ router.get("/", async (req, res) => {
       return res.status(403).json({ message: "Access denied. Admin role required." });
     }
 
-    let users = await User.find().select(
-      "_id username email phone role isActive permissions actionPermissions createdAt"
-    );
+    let users = await User.find().select(ADMIN_FIELDS);
 
     // Hide the super-admin account unless the requester IS the super-admin
     if (SUPER_ADMIN_EMAIL && !isSuperAdmin(req.user)) {
@@ -167,13 +168,14 @@ router.post("/", async (req, res) => {
     const problem = passwordProblem(password, { username, email, phone });
     if (problem) return res.status(400).json({ code: problem.code, message: problem.message });
 
+    const { details, error: detailsError } = req.body?.details === undefined ? { details: null } : parseUserDetails(req.body.details);
+    if (detailsError) return res.status(400).json({ message: detailsError });
+
     const hashedPassword = await hashPassword(password);
-    const newUser = new User({ username, email, ...(phone ? { phone } : {}), password: hashedPassword, role });
+    const newUser = new User({ username, email, ...(phone ? { phone } : {}), ...(details ? { details } : {}), password: hashedPassword, role });
     await newUser.save();
 
-    const userResponse = await User.findById(newUser._id).select(
-      "_id username email phone role isActive permissions actionPermissions createdAt"
-    );
+    const userResponse = await User.findById(newUser._id).select(ADMIN_FIELDS);
     notifyAccountEvent("user.created", newUser, req, { role });
     res.status(201).json(userResponse);
   } catch (error) {
@@ -246,6 +248,31 @@ router.put("/:userId/phone", async (req, res) => {
     return res.json(updated);
   } catch (error) {
     if (error.code === 11000) return res.status(409).json({ message: "Ce numéro de téléphone est déjà utilisé" });
+    console.error("Users route error:", error?.name || "Error");
+    return res.status(500).json({ message: "Internal server error" });
+  }
+});
+
+// Date of birth and other personal details, typed by an administrator. The
+// request replaces them all; an empty field is removed.
+router.put("/:userId/details", requireAdmin, async (req, res) => {
+  try {
+    const { details, error } = parseUserDetails(req.body);
+    if (error) return res.status(400).json({ message: error });
+    const target = await User.findById(req.params.userId).select("username email details");
+    if (!target) return res.status(404).json({ message: "User not found" });
+    if (target.email === SUPER_ADMIN_EMAIL && !isSuperAdmin(req.user)) {
+      return res.status(403).json({ message: "Action non autorisée sur ce compte" });
+    }
+    const updated = await User.findByIdAndUpdate(
+      target._id,
+      details ? { $set: { details } } : { $unset: { details: "" } },
+      { returnDocument: "after", runValidators: true }
+    ).select(ADMIN_FIELDS);
+    if (!updated) return res.status(404).json({ message: "User not found" });
+    res.locals.audit = { resourceId: String(target._id), summary: { target: target.username, changed: changedDetails(target.details, details) } };
+    return res.json(updated);
+  } catch (error) {
     console.error("Users route error:", error?.name || "Error");
     return res.status(500).json({ message: "Internal server error" });
   }

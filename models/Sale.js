@@ -9,7 +9,9 @@ const exitVerificationSchema = new mongoose.Schema(
       default: null,
       select: false
     },
-    verifiedAt: { type: Date, default: null }
+    verifiedAt: { type: Date, default: null },
+    // Key of the scan: the same scan sent again after a lost answer.
+    scanKey: { type: String, default: undefined, select: false }
   },
   { _id: false }
 );
@@ -49,6 +51,7 @@ const receiptVerificationSchema = new mongoose.Schema(
       select: false
     },
     approvedAt: { type: Date, default: null },
+    approvalKey: { type: String, default: undefined, select: false },
     invalidatedAt: { type: Date, default: null },
     invalidationReason: { type: String, default: null },
     exitVerification: {
@@ -324,6 +327,8 @@ saleSchema.index({ "receiptVerification.tokenHash": 1 }, { sparse: true, unique:
 saleSchema.index({ "receiptVerification.invalidatedTokenHashes": 1 }, { sparse: true });
 // Cash received per day (utils/cashFlow.js).
 saleSchema.index({ "receiptVerification.approvedAt": 1 }, { sparse: true });
+// Goods let out per day (utils/scanBoard.js).
+saleSchema.index({ "receiptVerification.exitVerification.verifiedAt": 1 }, { sparse: true });
 saleSchema.index({ "saleEditApproval.status": 1, "saleEditApproval.requestedAt": -1 });
 saleSchema.index(
   { createdBy: 1, clientRequestId: 1 },

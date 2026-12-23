@@ -81,7 +81,8 @@ const apiLimiter = rateLimit({
   // for shops behind carrier-grade NAT.
   // CORS preflights are answered by the browser's own checks: counting them
   // would halve the budget and turn a 429 into an apparent outage.
-  skip: (req) => req.path === "/health" || req.method === "OPTIONS",
+  // The live counter has its own limit, per person (routes/live.js).
+  skip: (req) => req.path === "/health" || req.path === "/live" || req.method === "OPTIONS",
 });
 app.use("/api", apiLimiter);
 // API answers carry live business data: never let a browser or proxy cache them.
@@ -158,6 +159,8 @@ const MONGO_URI = getMongoUri();
 
 // ====== Use Routes ======
 app.use(["/api/sales", "/api/entries", "/api/expenses", "/api/approvals"], require("./middleware/cashClosingWatch"));
+app.use(["/api/sales", "/api/entries", "/api/expenses", "/api/approvals"], require("./middleware/liveChanges"));
+app.use("/api/live", require("./routes/live"));
 app.use("/api/products", require("./routes/products"));
 app.use("/api/sales", require("./routes/sales"));
 app.use("/api/customers", require("./routes/customers"));

@@ -1,5 +1,17 @@
 const mongoose = require("mongoose");
 
+// Personal details given to an administrator (utils/userDetails.js). Days are
+// kept as YYYY-MM-DD.
+const detailsSchema = new mongoose.Schema({
+  fullName: { type: String, trim: true, maxlength: 120 },
+  birthDate: { type: String, match: /^\d{4}-\d{2}-\d{2}$/ },
+  address: { type: String, trim: true, maxlength: 200 },
+  emergencyName: { type: String, trim: true, maxlength: 120 },
+  emergencyPhone: { type: String, match: /^\+[1-9]\d{6,14}$/ },
+  hiredOn: { type: String, match: /^\d{4}-\d{2}-\d{2}$/ },
+  notes: { type: String, trim: true, maxlength: 500 },
+}, { _id: false });
+
 const userSchema = new mongoose.Schema(
   {
     username: {
@@ -20,6 +32,8 @@ const userSchema = new mongoose.Schema(
       default: undefined,
       match: /^\+[1-9]\d{6,14}$/,
     },
+    // Never loaded unless asked for by name: only the administrators' routes do.
+    details: { type: detailsSchema, default: undefined, select: false },
     password: {
       type: String,
       required: true,

@@ -21,6 +21,8 @@ const expenseReceiptSchema = new mongoose.Schema({
   paidAt: { type: Date, default: null },
   paidBy: person,
   paidByName: { type: String, default: "" },
+  // Key of the scan: the same scan sent again after a lost answer.
+  scanKey: { type: String, default: undefined, select: false },
   revokedAt: { type: Date, default: null },
   revokedBy: person,
   revokedByName: { type: String, default: "" },

@@ -102,7 +102,7 @@ async function printReceipt(ctx, id, key) {
 }
 
 /** Scan by the cashier supervisor: the money has been given to its owner. */
-async function confirmPayout(ctx, value) {
+async function confirmPayout(ctx, value, scanKey = null) {
   const code = normalizeCode(value);
   if (!code) {
     throw /^\s*EDM1:/i.test(String(value ?? ""))
@@ -112,7 +112,7 @@ async function confirmPayout(ctx, value) {
   const tokenHash = hashCode(code);
   return runTransaction(async (session) => {
     const now = new Date();
-    const paid = { status: "paid", paidAt: now, paidBy: ctx.user._id, paidByName: ctx.user.username };
+    const paid = { status: "paid", paidAt: now, paidBy: ctx.user._id, paidByName: ctx.user.username, ...(scanKey ? { scanKey } : {}) };
     const receipt = await ExpenseReceipt.findOneAndUpdate({ tokenHash, status: "active" }, { $set: paid }, { returnDocument: "after", session });
     if (receipt) {
       const expense = await Expense.findOneAndUpdate(
@@ -123,9 +123,11 @@ async function confirmPayout(ctx, value) {
       if (expense) return expense;
       throw new ReceiptError(410, "EXPENSE_GONE", "Cette dépense a été supprimée ou n'est plus validée : ne remettez pas l'argent");
     }
-    const known = await ExpenseReceipt.findOne({ tokenHash }).session(session).lean();
+    const known = await ExpenseReceipt.findOne({ tokenHash }).select("+scanKey").session(session).lean();
     if (!known) throw new ReceiptError(404, "UNKNOWN_CODE", "Reçu de dépense inconnu : ne remettez pas l'argent");
     const expense = await Expense.findById(known.expense).session(session).lean();
+    // The very scan already recorded, whose answer was lost: confirmed again.
+    if (expense?.payout?.status === "paid" && known.status === "paid" && scanKey && known.scanKey === scanKey && String(known.paidBy) === String(ctx.user._id)) return expense;
     const extra = { expense: expense ? publicExpense(expense) : null, paidAt: known.paidAt, paidByName: known.paidByName, resourceId: String(known.expense) };
     throw known.status === "paid"
       ? new ReceiptError(409, "ALREADY_PAID", "Reçu déjà utilisé : l'argent a déjà été remis", extra)

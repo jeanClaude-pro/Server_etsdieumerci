@@ -7,6 +7,7 @@ const authMiddleware = require("../middleware/auth");
 const { requirePageAccess } = require("../utils/accessPolicy");
 const { enqueueNotification } = require("../utils/notifications/service");
 const { limitHistoryToToday, limitRecordToToday } = require("../utils/historyScope");
+const { requestKeyOf, withoutRequestKey } = require("../utils/requestKey");
 const { normalizeAmountSnapshot } = require("../utils/salePricing");
 const { CARRY_FORWARD, EXTERNAL_ENTRY_MATCH, isCarryForward } = require("../utils/entryClassification");
 const {
@@ -481,11 +482,24 @@ router.post("/", authMiddleware, requirePageAccess("/entry"), async (req, res) =
       createdBy: req.user.userId
     };
 
-    const entry = new Entry(entryData);
-    const savedEntry = await entry.save();
+    const requestKey = requestKeyOf(req);
+    // An answer lost on the way: the money received is recorded once.
+    const recorded = () => Entry.findOne({ createdBy: entryData.createdBy, requestKey });
+    const previous = requestKey ? await recorded() : null;
+    if (previous) return res.status(200).json(previous);
 
-    return res.status(201).json(savedEntry);
+    let savedEntry;
+    try {
+      savedEntry = await new Entry({ ...entryData, ...(requestKey ? { requestKey } : {}) }).save();
+    } catch (saveError) {
+      const winner = saveError?.code === 11000 && requestKey ? await recorded() : null;
+      if (!winner) throw saveError;
+      return res.status(200).json(winner);
+    }
+
+    return res.status(201).json(withoutRequestKey(savedEntry));
   } catch (error) {
+    if (error?.status === 400) return res.status(400).json({ error: error.message });
     console.error("Error creating entry:", error);
     if (error.name === "ValidationError") {
       const errors = Object.values(error.errors).map((e) => e.message);

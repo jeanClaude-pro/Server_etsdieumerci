@@ -62,6 +62,15 @@ function canAccessPage(user, path) {
 }
 
 /**
+ * May type a selling price. Every role but "staff" does; a staff member sells
+ * at the catalogue price unless an administrator granted "edit_receipts".
+ */
+function canSetPrices(user) {
+  if (!user?.role) return false;
+  return user.role !== "staff" || (user.actionPermissions || []).includes("edit_receipts");
+}
+
+/**
  * Express middleware: the request passes when the user may open at least one
  * of the given pages. Must run after the authentication middleware.
  */
@@ -88,6 +97,7 @@ module.exports = {
   FIXED_ROLE_PATHS,
   PAGE_ROLES,
   canAccessPage,
+  canSetPrices,
   requireAdmin,
   requirePageAccess,
 };

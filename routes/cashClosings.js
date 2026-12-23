@@ -11,6 +11,7 @@ const CashClosing = require("../models/CashClosing");
 const CashClosingEvent = require("../models/CashClosingEvent");
 const Entry = require("../models/Entry");
 const ExchangeRate = require("../models/ExchangeRate");
+const Expense = require("../models/Expense");
 const service = require("../utils/cashClosing");
 
 const router = express.Router();
@@ -64,7 +65,7 @@ const handle = (work) => async (req, res) => {
 
 router.get("/today", handle(async (req, res) => {
   const businessDate = currentBusinessDate();
-  const [closing, draft, rejected, rate] = await Promise.all([
+  const [closing, draft, rejected, rate, receiptsToScan] = await Promise.all([
     CashClosing.findOne({ closingKey: businessDate }).lean(),
     CashClosing.findOne({ closingKey: `draft:${businessDate}:${req.user._id}` }).lean(),
     // The administrator usually reviews the next morning: the supervisor can
@@ -72,6 +73,9 @@ router.get("/today", handle(async (req, res) => {
     CashClosing.find({ declaredBy: req.user._id, status: "rejected", businessDate: { $lt: businessDate } })
       .sort({ businessDate: -1 }).limit(3).lean(),
     ExchangeRate.findOne({ isActive: true }).sort({ effectiveFrom: -1 }).lean(),
+    // Printed receipts nobody scanned: a reminder before counting. A number
+    // only, never an amount, so that nothing can be deduced from it.
+    Expense.countDocuments({ status: "validated", "payout.status": "printed" }),
   ]);
   const correctionPending = closing ? await service.hasPendingCorrection(closing._id) : false;
   const own = closing && String(closing.declaredBy) === String(req.user._id);
@@ -84,6 +88,7 @@ router.get("/today", handle(async (req, res) => {
     canResubmit: Boolean(own && closing.status === "rejected"),
     draft: closing ? null : service.supervisorView(draft),
     rejected: rejected.map((item) => service.supervisorView(item)),
+    receiptsToScan,
   });
 }));
 

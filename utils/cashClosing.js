@@ -131,6 +131,7 @@ function expectedFields(figures, rate) {
       cashEntries: physical.cashEntries,
       cashExpenses: physical.cashExpenses,
       ...figures.apart,
+      ...figures.handover,
     },
     calculatedAt: new Date(),
     calculationVersion: CALCULATION_VERSION,

@@ -711,3 +711,22 @@ test("three days, end to end: the same money is counted once in every report", a
   const trail = (await detail(second)).events.map((event) => event.type).reverse();
   assert.deepEqual(trail, ["submitted", "validated", "carried_forward"]);
 });
+
+test("money given on another day than its validation explains both closings and changes neither", async () => {
+  await entry(100);
+  const late = await expense(30);
+  await Expense.updateOne({ _id: late._id }, { $set: { payout: { status: "printed", issue: 1 } } });
+  assert.equal((await today()).receiptsToScan, 1);
+  const first = await closed(cash(100)); // the 30 are still in the drawer
+  const { closing: monday } = await detail(first);
+  assert.deepEqual([monday.outcome, monday.discrepancyUSD, monday.breakdown.toHandOver.count, monday.breakdown.toHandOver.nativeUSD], ["surplus", 30, 1, 30]);
+
+  app.at(D2, "09:00");
+  ok(await act(first, "carry-forward"));
+  await Expense.updateOne({ _id: late._id }, { $set: { payout: { status: "paid", issue: 1, paidAt: when(D2, "11:00") } } });
+  app.at(D2, "18:00");
+  const { closing: tuesday } = await detail(await closed(cash(70)));
+  assert.deepEqual([tuesday.outcome, tuesday.discrepancyUSD, tuesday.breakdown.earlierHandedOver.nativeUSD, tuesday.breakdown.toHandOver.count], ["shortage", -30, 30, 0]);
+  assert.equal((await detail(first)).closing.reviewRequired, false, "a scan is not a change of the day before");
+  assert.equal((await today()).receiptsToScan, 0);
+});

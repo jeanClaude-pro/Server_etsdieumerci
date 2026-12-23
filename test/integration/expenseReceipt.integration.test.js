@@ -57,6 +57,17 @@ test("validated, printed once, scanned once: the money is given", async () => {
   assert.deepEqual([stored.status, stored.amount, stored.payout.status], ["validated", 40, "paid"]);
 });
 
+test("a scan sent again after a lost answer is confirmed; a second use is refused", async () => {
+  const expense = await validated();
+  const { receiptToken } = ok(await print(expense._id));
+  const k = key();
+  const send = (who, value) => app.api("POST", "/expenses/payout/scan", { token: receiptToken }, who, { "X-Idempotency-Key": value });
+  ok(await send(cashier, k));
+  assert.equal(ok(await send(cashier, k)).expense.expenseId, expense.expenseId);
+  refused(await send(cashier2, k), 409, "ALREADY_PAID");
+  refused(await send(cashier, key()), 409, "ALREADY_PAID");
+});
+
 test("only the cashier supervisor scans; only an administrator gives another chance", async () => {
   const expense = await validated();
   const { receiptToken } = ok(await print(expense._id));
@@ -206,4 +217,36 @@ test("reports and cash are untouched; the code never leaks", async () => {
   ]);
   for (const secret of [receiptToken, receiptToken.slice(4), "tokenHash", "tokenCiphertext", "printKey"]) assert.ok(!everywhere.includes(secret), secret);
   for (const action of ["expense.receipt_print", "expense.payout_confirm", "expense.receipt_reopen"]) assert.ok(await AuditLog.findOne({ action, resourceId: String(expense._id), outcome: "success" }), action);
+});
+
+test("an expense or entry sent again after a lost answer is recorded once", async () => {
+  const Entry = require("../../models/Entry");
+  const headers = { "X-Idempotency-Key": key() };
+  const answers = await Promise.all([1, 2, 3].map(() => app.api("POST", "/expenses", body({ reason: "Une seule fois" }), cashier, headers)));
+  assert.deepEqual(answers.map((answer) => answer.status).sort(), [200, 200, 201]);
+  assert.equal(new Set(answers.map((answer) => answer.body.expenseId)).size, 1);
+  assert.equal(await Expense.countDocuments({ reason: "Une seule fois" }), 1);
+  assert.ok(answers.every((answer) => !("requestKey" in answer.body)));
+  ok(await app.api("POST", "/expenses", body({ reason: "Une seule fois" }), cashier, { "X-Idempotency-Key": key() }), 201);
+
+  const received = { amount: 25, enteredAmount: 25, enteredCurrency: "USD", source: "Autre", category: "Une seule fois", paymentMethod: "cash", receivedFrom: { name: "Alice", phone: "099" } };
+  const entries = await Promise.all([1, 2].map(() => app.api("POST", "/entries", received, cashier, headers)));
+  assert.deepEqual(entries.map((answer) => answer.status).sort(), [200, 201]);
+  assert.equal(await Entry.countDocuments({ category: "Une seule fois" }), 1);
+  refused(await app.api("POST", "/entries", received, cashier, { "X-Idempotency-Key": "x" }), 400);
+});
+
+test("personal details: administrators only, never in the journal", async () => {
+  ok(await app.api("PUT", `/users/${cashier}/details`, { birthDate: "1995-03-12", address: "Avenue Secrète" }, admin));
+  refused(await app.api("PUT", `/users/${cashier}/details`, { birthDate: "1990-01-01" }, cashier), 403);
+  refused(await app.api("PUT", `/users/${cashier}/details`, { birthDate: "1995-02-30" }, admin), 400);
+  const row = ok(await app.api("GET", "/users", undefined, admin)).find((user) => user._id === cashier);
+  assert.equal(row.details.birthDate, "1995-03-12");
+  assert.equal("details" in ok(await app.api("GET", "/users/me", undefined, cashier)), false);
+  await require("../../middleware/auditTrail").flushAuditWrites();
+  const journal = JSON.stringify(await AuditLog.find({ action: "user.details_change" }).lean());
+  assert.match(journal, /birthDate/);
+  assert.doesNotMatch(journal, /1995|Secrète/);
+  ok(await app.api("PUT", `/users/${cashier}/details`, {}, admin));
+  assert.equal((await User.findById(cashier).select("+details")).details, undefined);
 });

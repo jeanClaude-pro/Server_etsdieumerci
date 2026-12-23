@@ -92,6 +92,8 @@ const entrySchema = new mongoose.Schema({
     ref: "User",
     required: true
   },
+  // Key of the request that recorded it: sent twice, recorded once.
+  requestKey: { type: String, default: undefined, select: false },
   // Editor info
   updatedBy: {
     type: mongoose.Schema.Types.ObjectId,
@@ -136,6 +138,7 @@ entrySchema.index({ source: 1 });
 entrySchema.index({ status: 1, createdAt: -1 });
 entrySchema.index({ paymentMethod: 1, createdAt: -1 });
 entrySchema.index({ category: 1, createdAt: -1 });
+entrySchema.index({ createdBy: 1, requestKey: 1 }, { unique: true, name: "one_entry_per_request", partialFilterExpression: { requestKey: { $type: "string" } } });
 // A closing is posted once per currency (and once more per adjustment)…
 entrySchema.index(
   { "carryForward.closing": 1, enteredCurrency: 1, "carryForward.sequence": 1 },

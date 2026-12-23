@@ -81,6 +81,8 @@ const expenseSchema = new mongoose.Schema({
   },
   requestedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
   payout: { type: payoutSchema, default: undefined },
+  // Key of the request that recorded it: sent twice, recorded once.
+  requestKey: { type: String, default: undefined, select: false },
   repaymentAppliedAt: { type: Date, default: null },
   repaymentAppliedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null }
 }, {
@@ -93,6 +95,10 @@ expenseSchema.index({ createdAt: -1 });
 expenseSchema.index({ recordedBy: 1 });
 expenseSchema.index({ status: 1, createdAt: -1 });
 expenseSchema.index({ paymentMethod: 1, createdAt: -1 });
+expenseSchema.index({ requestedBy: 1, requestKey: 1 }, { unique: true, name: "one_expense_per_request", partialFilterExpression: { requestKey: { $type: "string" } } });
+// Receipts still to scan, and money handed over on a given day.
+expenseSchema.index({ "payout.status": 1 }, { sparse: true, name: "payout_status" });
+expenseSchema.index({ "payout.paidAt": 1 }, { sparse: true, name: "payout_paid_at" });
 expenseSchema.index({ creditorId: 1, status: 1, repaymentAppliedAt: -1 });
 
 module.exports = mongoose.model("Expense", expenseSchema);
