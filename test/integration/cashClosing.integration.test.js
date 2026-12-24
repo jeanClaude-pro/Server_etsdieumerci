@@ -111,7 +111,7 @@ test("the calculation separates the net cash from the drawer", async () => {
   await expense(777, { status: "pending" });
   await expense(888, { status: "rejected" });
 
-  const { closing } = ok(await submit(cash(1150, 280000)), 201);
+  const { closing } = ok(await submit(cash(1250)), 201);
   const { closing: full } = await detail(closing.id);
   const report = await summary(`date=${D1}`);
   assert.equal(full.theoreticalNetCashUSD, 1000 + 500 + 200 + 100 + 350 - 190);
@@ -143,12 +143,12 @@ test("an administrator's late receipt validation does not move old money to toda
   assert.equal((await detail(closing.id)).closing.expectedPhysicalCashUSD, 0);
 });
 
-test("USD only, FC only, mixed and zero declarations, with shortage and surplus", async () => {
+test("round, decimal and zero declarations, with shortage and surplus", async () => {
   await entry(5000);
   const cases = [
     [cash("4850.00", 0), 4850, "shortage", -150],
-    [cash(0, 14000000), 5000, "balanced", 0],
-    [cash(2500, "4200000"), 4000, "shortage", -1000],
+    [cash(5000), 5000, "balanced", 0],
+    [cash("4000"), 4000, "shortage", -1000],
     [cash(5100.55, 0), 5100.55, "surplus", 100.55],
     [cash(0, 0), 0, "shortage", -5000],
   ];
@@ -161,18 +161,19 @@ test("USD only, FC only, mixed and zero declarations, with shortage and surplus"
   }
 });
 
-test("a balanced total never hides a shortage in one currency and a surplus in the other", async () => {
+test("francs received during the day are compared in dollars, with a gap in dollars only", async () => {
   await entry(100);
   await entry(280000, { currency: "FC" });
   const { closing } = ok(await submit(cash(200, 0)), 201);
   const { closing: full } = await detail(closing.id);
   assert.equal(full.outcome, "balanced");
-  assert.deepEqual([full.nativeDiscrepancyUSD, full.nativeDiscrepancyFC], [100, -280000]);
+  assert.deepEqual([full.nativeDiscrepancyUSD, full.nativeDiscrepancyFC, full.physicalCashFC], [0, 0, 0]);
   assert.equal(full.currencySplitReliable, true);
 });
 
 test("invalid amounts are refused and nothing is stored", async () => {
-  for (const body of [cash(-1), cash("abc"), cash(1.234), cash(10, 10.5), cash("1e5"), cash(9e9), cash(null), cash(1, -5), {}, cash([1]), cash(Number.MAX_VALUE),
+  for (const fc of [1, "280000", -5, 10.5, "abc", [0]]) refused(await submit(cash(10, fc)), 400, "USD_ONLY");
+  for (const body of [cash(-1), cash("abc"), cash(1.234), cash("1e5"), cash(9e9), cash(null), {}, cash([1]), cash(Number.MAX_VALUE),
     cash(1, 0, { observations: "x".repeat(1001) })]) {
     refused(await submit(body), 400);
   }
@@ -249,12 +250,12 @@ test("a repeated submission after a lost answer returns the same closing", async
 });
 
 test("a draft is private to its author and becomes the declaration", async () => {
-  ok(await app.api("PUT", "/cash-closings/draft", cash(5, 100, { observations: "en cours" }), cashier));
-  ok(await app.api("PUT", "/cash-closings/draft", cash(6, 100), cashier));
+  ok(await app.api("PUT", "/cash-closings/draft", cash(5, 0, { observations: "en cours" }), cashier));
+  ok(await app.api("PUT", "/cash-closings/draft", cash(6), cashier));
   assert.equal((await today()).draft.physicalCashUSD, 6);
   assert.equal((await today(cashier2)).draft, null);
   assert.equal((await app.api("GET", "/cash-closings", undefined, admin)).body.data.length, 0, "administrators see submissions only");
-  const { closing } = ok(await submit(cash(7, 100)), 201);
+  const { closing } = ok(await submit(cash(7)), 201);
   assert.equal(await CashClosing.countDocuments({}), 1);
   assert.deepEqual((await CashClosingEvent.find({ closing: closing.id }).sort({ _id: 1 })).map((event) => event.type), ["draft_created", "submitted"]);
   refused(await app.api("PUT", "/cash-closings/draft", cash(1), cashier), 409);
@@ -354,31 +355,31 @@ test("a permanently deleted expense still flags its day", async () => {
 });
 
 test("a new exchange rate never revalues a past closing", async () => {
-  await entry(1500);
-  const { closing } = ok(await submit(cash(0, 4200000)), 201);
+  await entry(4200000, { currency: "FC" });
+  const { closing } = ok(await submit(cash(1500)), 201);
   ok(await app.api("POST", "/exchange-rates", { rate: 3000 }, admin), 201);
   const { closing: full } = await detail(closing.id);
   assert.deepEqual([full.exchangeRateSnapshot.rate, full.normalizedPhysicalCashUSD, full.reviewRequired], [RATE, 1500, false]);
 });
 
-test("carry-forward posts the counted cash, by currency, as the next day's opening", async () => {
+test("carry-forward posts the counted cash, in dollars, as the next day's opening", async () => {
   await entry(5000);
-  const id = await closed(cash(2500, 4200000));
+  const id = await closed(cash(4000));
   app.at(D2, "08:00");
   const { closing, alreadyDone } = ok(await act(id, "carry-forward"));
   assert.equal(alreadyDone, false);
   assert.deepEqual([closing.carryForwardStatus, closing.carryForwardBusinessDate, closing.discrepancyUSD], ["carried_forward", D2, -1000]);
   const entries = await Entry.find({ classification: "CASH_CARRY_FORWARD" }).sort({ enteredCurrency: -1 }).lean();
-  assert.deepEqual(entries.map((row) => [row.enteredCurrency, row.enteredAmount, row.exchangeRate]), [["USD", 2500, RATE], ["FC", 4200000, RATE]]);
+  assert.deepEqual(entries.map((row) => [row.enteredCurrency, row.enteredAmount, row.exchangeRate]), [["USD", 4000, RATE]]);
   assert.equal(entries[0].createdAt.toISOString(), businessDateStart(D2).toISOString());
   assert.equal(entries[0].carryForward.postedAt.toISOString(), when(D2, "08:00").toISOString());
   assert.deepEqual(closing.carryForwardEntryIds, entries.map((row) => String(row._id)));
   assert.equal(await NotificationOutbox.countDocuments({ type: "cash.carried_forward" }), 1);
 
   const list = (await app.api("GET", `/entries?date=${D2}`, undefined, admin)).body;
-  assert.equal(list.data.length, 2, "visible in the entries module");
+  assert.equal(list.data.length, 1, "visible in the entries module");
   assert.equal(list.summary.totalAmount, 0, "but not new money");
-  assert.deepEqual([list.summary.openingCash.count, list.summary.openingCash.amount], [2, 4000]);
+  assert.deepEqual([list.summary.openingCash.count, list.summary.openingCash.amount], [1, 4000]);
 });
 
 test("a late carry-forward goes to the right day, not to today", async () => {
@@ -390,14 +391,26 @@ test("a late carry-forward goes to the right day, not to today", async () => {
   assert.equal(row.createdAt.toISOString(), businessDateStart(D2).toISOString());
 });
 
+test("a closing made earlier with francs still carries them forward", async () => {
+  const id = await closed(cash(100));
+  await CashClosing.collection.updateOne({ _id: new mongoose.Types.ObjectId(id) }, { $set: { physicalCashFC: 280000 } });
+  app.at(D2, "08:00");
+  ok(await act(id, "carry-forward"));
+  const entries = await Entry.find({ classification: "CASH_CARRY_FORWARD" }).sort({ enteredCurrency: -1 }).lean();
+  assert.deepEqual(entries.map((row) => [row.enteredCurrency, row.enteredAmount]), [["USD", 100], ["FC", 280000]]);
+  refused(await act(id, "adjust-opening", cash(100, 280000, { reason: "Idem" })), 400, "USD_ONLY");
+  ok(await act(id, "adjust-opening", cash(200, 0, { reason: "Tout en dollars" })));
+  assert.equal(await Entry.countDocuments({ classification: "CASH_CARRY_FORWARD", status: "active" }), 1);
+});
+
 test("clicks, retries and two administrators at once create one opening only", async () => {
-  const id = await closed(cash(100, 50000));
+  const id = await closed(cash(100));
   app.at(D2, "08:00");
   const answers = await Promise.all([admin, admin2, admin, admin2, admin].map((who) => act(id, "carry-forward", {}, who)));
   answers.forEach((answer) => ok(answer));
   assert.equal(answers.filter((answer) => answer.body.alreadyDone === false).length, 1);
   ok(await act(id, "carry-forward"));
-  assert.equal(await Entry.countDocuments({ classification: "CASH_CARRY_FORWARD" }), 2);
+  assert.equal(await Entry.countDocuments({ classification: "CASH_CARRY_FORWARD" }), 1);
   assert.equal(await CashClosingEvent.countDocuments({ type: "carried_forward" }), 1);
   assert.equal(await NotificationOutbox.countDocuments({ type: "cash.carried_forward" }), 1);
   await app.settle();
@@ -509,7 +522,7 @@ test("a wrong day chosen on the calendar is corrected, and both days follow", as
 });
 
 test("a failure in the middle leaves nothing behind", async (t) => {
-  const id = await closed(cash(100, 50000));
+  const id = await closed(cash(100));
   app.at(D2, "08:00");
   const broken = t.mock.method(CashClosingEvent, "create", async () => { throw new Error("panne simulée"); });
   refused(await act(id, "carry-forward"), 500);
@@ -596,17 +609,14 @@ test("a day that needs review cannot be carried forward", async () => {
   assert.equal(await Entry.countDocuments({ classification: "CASH_CARRY_FORWARD" }), 0);
 });
 
-test("a rate change overnight is a valuation, not a missing or extra amount", async () => {
+test("a rate change is a valuation, not a missing or extra amount", async () => {
   await entry(4200000, { currency: "FC" });
-  const id = await closed(cash(0, 4200000));
-  app.at(D2, "08:00");
-  ok(await act(id, "carry-forward"));
   ok(await app.api("POST", "/exchange-rates", { rate: 3000 }, admin), 201);
-  const next = ok(await submit(cash(0, 4200000)), 201).closing.id;
+  const next = ok(await submit(cash(1400)), 201).closing.id;
   const { closing: full } = await detail(next);
   assert.deepEqual([full.normalizedPhysicalCashUSD, full.expectedPhysicalCashUSD, full.discrepancyUSD, full.outcome], [1400, 1400, 0, "balanced"]);
   assert.equal(full.rateValuationUSD, -100, "shown apart");
-  assert.equal(full.theoreticalNetCashUSD, 0);
+  assert.equal(full.theoreticalNetCashUSD, 1500);
 });
 
 test("history is filtered, sorted and paginated by the server", async () => {
@@ -729,4 +739,19 @@ test("money given on another day than its validation explains both closings and 
   assert.deepEqual([tuesday.outcome, tuesday.discrepancyUSD, tuesday.breakdown.earlierHandedOver.nativeUSD, tuesday.breakdown.toHandOver.count], ["shortage", -30, 30, 0]);
   assert.equal((await detail(first)).closing.reviewRequired, false, "a scan is not a change of the day before");
   assert.equal((await today()).receiptsToScan, 0);
+});
+
+test("the reports compare the counted cash with the net cash, for administrators only", async () => {
+  await sale(400);
+  await sale(90, { method: "mpesa" });
+  await sale(30, { paid: false });
+  const { closing } = ok(await submit(cash(380)), 201);
+  assert.equal(closing.gapUSD, undefined);
+  const counted = (who) => app.api("GET", `/cash-closings/counted?from=${D1}&to=${D1}`, undefined, who);
+  for (const who of [cashier, manager]) refused(await counted(who), 403);
+  const { data } = ok(await counted(admin));
+  const [day] = data.days;
+  assert.equal(day.netCashUSD, (await summary(`date=${D1}`)).netCash, "same figure as the reports page");
+  assert.deepEqual([day.netCashUSD, day.otherMethodsUSD, day.timingUSD, day.expectedUSD, day.countedUSD, day.gapUSD], [520, -90, -30, 400, 380, -20]);
+  assert.deepEqual([data.totals.days, data.totals.shortageUSD, data.totals.gapUSD], [1, -20, -20]);
 });

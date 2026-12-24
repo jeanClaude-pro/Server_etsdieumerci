@@ -9,6 +9,7 @@ const { once } = require("node:events");
 
 process.env.JWT_SECRET = process.env.JWT_SECRET || "session-security-test-secret-0123456789abcdef";
 
+const PushSubscription = require("../models/PushSubscription");
 const User = require("../models/User");
 const { tokenFor, mockSessionStore } = require("./helpers/auth");
 
@@ -94,6 +95,17 @@ test("logout ends the session on the server: the same token is refused afterward
   assert.equal((await call("GET", "/auth/session", token)).status, 401);
   // Another session of the same user is not affected by this logout.
   assert.equal((await call("GET", "/auth/session", tokenFor(CASHIER_ID))).status, 200);
+});
+
+test("logout for inactivity ends the session too, and only that logout keeps the device registered", async (t) => {
+  const { call } = await startServer(t, makeUsers());
+  for (const [body, devices] of [[{ reason: "inactivity" }, 0], [{ reason: "other" }, 1], [undefined, 1]]) {
+    const revoked = t.mock.method(PushSubscription, "updateMany", async () => ({ modifiedCount: 0 }));
+    const token = tokenFor(CASHIER_ID);
+    assert.equal((await call("POST", "/auth/logout", token, body)).status, 200);
+    assert.equal((await call("GET", "/auth/session", token)).status, 401);
+    assert.equal(revoked.mock.callCount(), devices, JSON.stringify(body));
+  }
 });
 
 test("logout-all and deactivation end every session of the user", async (t) => {

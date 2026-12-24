@@ -13,6 +13,7 @@ const Entry = require("../models/Entry");
 const ExchangeRate = require("../models/ExchangeRate");
 const Expense = require("../models/Expense");
 const service = require("../utils/cashClosing");
+const { countedCash } = require("../utils/countedCash");
 
 const router = express.Router();
 router.use(authMiddleware, requirePageAccess("/reports/cash-closing"));
@@ -198,6 +199,13 @@ router.get("/supervisors", requireAdmin, handle(async (_req, res) => {
     { $sort: { name: 1 } },
   ]);
   res.json({ success: true, data });
+}));
+
+// Counted cash beside the net cash, for the reports page. Before "/:id".
+router.get("/counted", requireAdmin, handle(async (req, res) => {
+  const { from, to } = req.query;
+  if (typeof from !== "string" || typeof to !== "string") throw new service.ClosingError(400, "INVALID_FILTER", "Période invalide");
+  res.json({ success: true, data: await countedCash(from, to) });
 }));
 
 // Whole reconciliation of one day. Compares the frozen figures with the day

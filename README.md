@@ -148,7 +148,7 @@ high-priority items are kept). Done outbox jobs expire after 24 h, failed ones a
 90 days. Notifications are not an audit or financial record.
 
 **Revocation.** Demotion, deactivation or deletion of an administrator removes their devices, closes their live
-streams and deletes their notification history. Logout stops the devices registered by that session; "log out
+streams and deletes their notification history. Logout stops the devices registered by that session (not a logout for inactivity, `{"reason":"inactivity"}`); "log out
 everywhere" and session revocation stop all of them.
 
 **Configuration.** See `.env.example`. Generate the VAPID keys once with `node scripts/generate-vapid-keys.js` and
@@ -202,8 +202,9 @@ Rules in `utils/cashClosing.js`, figures in `utils/cashFlow.js`, routes under `/
 
 - Net cash (unchanged) = valid sales + entries − validated expenses, all payment methods.
 - Expected physical cash = opening cash + cash sales whose payment is confirmed + cash entries − validated cash expenses, by currency.
+- The cash is declared in **dollars only**: `physicalCashFC` is refused (`USD_ONLY`) unless absent or 0. Sales, entries and expenses in francs are converted at the closing's rate. Closings declared earlier with francs keep them, and carry them forward.
 - Discrepancy = declared − expected, both at the closing's exchange rate. Rate effects are reported apart.
-- Carry-forward creates one `Entry` per currency with `classification: "CASH_CARRY_FORWARD"`, dated at the start of the next business day, or of the day given as `destinationDate` (up to 31 days ahead) (`carryForward.postedAt` is the real time). Every total of entries must filter with `EXTERNAL_ENTRY_MATCH`.
+- Carry-forward creates one `Entry` (two for an earlier closing with francs) with `classification: "CASH_CARRY_FORWARD"`, dated at the start of the next business day, or of the day given as `destinationDate` (up to 31 days ahead) (`carryForward.postedAt` is the real time). Every total of entries must filter with `EXTERNAL_ENTRY_MATCH`.
 - `POST /:id/withdraw` marks the validated cash as taken: no entry, no expense, no change of any total; the next day opens at zero. It can still be put back with a carry-forward.
 - `cash_closing_events` is the permanent history. It has no retention setting.
 

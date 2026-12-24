@@ -1,4 +1,4 @@
-// What changed since the last look? Three numbers, read by every open page a
+// What changed since the last look? Four numbers, read by every open page a
 // few times per minute: cheap for the database, and valid with several server
 // processes.
 const express = require("express");
@@ -21,7 +21,7 @@ router.get("/", authMiddleware, liveLimiter, async (_req, res) => {
   try {
     const counter = await LiveCounter.findById("live").lean();
     res.set("Cache-Control", "no-store");
-    return res.json({ sales: counter?.sales || 0, entries: counter?.entries || 0, expenses: counter?.expenses || 0 });
+    return res.json({ sales: counter?.sales || 0, entries: counter?.entries || 0, expenses: counter?.expenses || 0, closings: counter?.closings || 0 });
   } catch (error) {
     console.error("Live counter read failed:", error?.name || "Error");
     return res.status(503).json({ message: "Service temporarily unavailable" });

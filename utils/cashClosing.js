@@ -18,7 +18,6 @@ const { addBusinessDays, businessDateEnd, businessDateStart, currentBusinessDate
 
 // Far above anything a shop's drawer can hold: stops a typing mistake.
 const MAX_USD = 5_000_000;
-const MAX_FC = 20_000_000_000;
 // How far ahead cash may be put aside: a wrong year must not lose it.
 const MAX_DAYS_AHEAD = 31;
 
@@ -33,19 +32,28 @@ class ClosingError extends Error {
 
 // --------------------------------------------------------------- amounts
 
-function parseAmount(value, currency) {
+function parseAmount(value) {
+  const field = "physicalCashUSD";
   const text = typeof value === "number" || typeof value === "string" ? String(value).trim() : "";
-  const pattern = currency === "FC" ? /^\d{1,12}$/ : /^\d{1,9}(\.\d{1,2})?$/;
-  if (!pattern.test(text)) {
-    throw new ClosingError(400, "INVALID_AMOUNT", currency === "FC"
-      ? "Le montant en FC doit être un nombre entier positif ou nul"
-      : "Le montant en USD doit être un nombre positif ou nul avec deux décimales au plus", { field: `physicalCash${currency}` });
+  if (!/^\d{1,9}(\.\d{1,2})?$/.test(text)) {
+    throw new ClosingError(400, "INVALID_AMOUNT", "Le montant en USD doit être un nombre positif ou nul avec deux décimales au plus", { field });
   }
   const amount = Number(text);
-  if (amount > (currency === "FC" ? MAX_FC : MAX_USD)) {
-    throw new ClosingError(400, "AMOUNT_TOO_LARGE", "Le montant déclaré est anormalement élevé", { field: `physicalCash${currency}` });
-  }
+  if (amount > MAX_USD) throw new ClosingError(400, "AMOUNT_TOO_LARGE", "Le montant déclaré est anormalement élevé", { field });
   return amount;
+}
+
+/**
+ * The cash is counted in dollars only. `physicalCashFC` stays in the records
+ * for the closings made before this rule; a new amount in francs is refused,
+ * never ignored, so that no money can be lost on the way.
+ */
+function parseCounted(body) {
+  const fc = body?.physicalCashFC;
+  if (fc !== undefined && fc !== null && fc !== 0 && fc !== "0") {
+    throw new ClosingError(400, "USD_ONLY", "La clôture de caisse se fait en dollars uniquement", { field: "physicalCashFC" });
+  }
+  return { physicalCashUSD: parseAmount(body?.physicalCashUSD), physicalCashFC: 0 };
 }
 
 function parseDeclaration(body = {}) {
@@ -54,8 +62,7 @@ function parseDeclaration(body = {}) {
     throw new ClosingError(400, "INVALID_OBSERVATIONS", "Les observations ne peuvent pas dépasser 1000 caractères");
   }
   return {
-    physicalCashUSD: parseAmount(body.physicalCashUSD, "USD"),
-    physicalCashFC: parseAmount(body.physicalCashFC, "FC"),
+    ...parseCounted(body),
     observations: observations.trim(),
   };
 }
@@ -100,13 +107,16 @@ function compare(declared, expected, rate) {
   const usdGap = declared.physicalCashUSD - expected.expectedNativeUSD;
   const fcGap = declared.physicalCashFC - expected.expectedNativeFC;
   const discrepancyUSD = round2(usdGap + fcGap / rate) + 0;
+  // Counted in dollars only: the gap has one currency. By currency, it would
+  // show missing francs and extra dollars that do not exist.
+  const inDollars = !declared.physicalCashFC;
   return {
     normalizedPhysicalCashUSD: declaredUSD,
     normalizedPhysicalCashFC: declaredFC,
     discrepancyUSD,
     discrepancyFC: Math.round(usdGap * rate + fcGap) + 0,
-    nativeDiscrepancyUSD: round2(usdGap) + 0,
-    nativeDiscrepancyFC: Math.round(fcGap) + 0,
+    nativeDiscrepancyUSD: inDollars ? discrepancyUSD : round2(usdGap) + 0,
+    nativeDiscrepancyFC: inDollars ? 0 : Math.round(fcGap) + 0,
     outcome: outcomeOf(discrepancyUSD),
   };
 }
@@ -672,10 +682,7 @@ function withdrawCash(ctx, id, body = {}) {
  * own declaration and discrepancy never change.
  */
 async function adjustOpening(ctx, id, body) {
-  const amounts = {
-    physicalCashUSD: parseAmount(body?.physicalCashUSD, "USD"),
-    physicalCashFC: parseAmount(body?.physicalCashFC, "FC"),
-  };
+  const amounts = parseCounted(body);
   const reason = parseReason(body?.reason);
   return runTransaction(async (session) => {
     const closing = await load(id, session);
@@ -755,7 +762,6 @@ module.exports = {
   hasPendingCorrection,
   load,
   outcomeOf,
-  parseAmount,
   parseDeclaration,
   parseReason,
   recheckClosing,

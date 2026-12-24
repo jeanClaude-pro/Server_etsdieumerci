@@ -145,14 +145,19 @@ router.get("/session", sessionLimiter, authMiddleware, (req, res) => {
 // even if someone copied it.
 router.post("/logout", sessionLimiter, authMiddleware, async (req, res) => {
   try {
+    // Five minutes without use: the app logs out by itself.
+    const inactive = req.body?.reason === "inactivity";
     const expiresAt = new Date((req.auth.exp || Math.floor(Date.now() / 1000) + 86400) * 1000);
     await RevokedToken.updateOne(
       { jti: req.auth.jti },
-      { $setOnInsert: { jti: req.auth.jti, user: req.user._id, reason: "logout", expiresAt } },
+      { $setOnInsert: { jti: req.auth.jti, user: req.user._id, reason: inactive ? "inactivity" : "logout", expiresAt } },
       { upsert: true }
     );
     // This session's devices stop receiving notifications (shared devices).
-    await revokeSessionDevices(req.user._id, req.auth.jti);
+    // After inactivity they stay: an administrator still learns that something
+    // happened, without any name or amount, and signs in to see it.
+    if (inactive) res.locals.audit = { summary: { reason: "inactivity" } };
+    else await revokeSessionDevices(req.user._id, req.auth.jti);
     return res.json({ success: true });
   } catch (error) {
     console.error("Logout error:", error?.name || "Error");

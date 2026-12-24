@@ -8,6 +8,7 @@ const liveCounterSchema = new mongoose.Schema({
   sales: { type: Number, default: 0 },
   entries: { type: Number, default: 0 },
   expenses: { type: Number, default: 0 },
+  closings: { type: Number, default: 0 },
 }, { versionKey: false, collection: "live_counter" });
 
 module.exports = mongoose.models.LiveCounter || mongoose.model("LiveCounter", liveCounterSchema);

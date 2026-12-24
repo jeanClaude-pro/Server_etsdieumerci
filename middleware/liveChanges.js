@@ -1,12 +1,14 @@
-// Tells the open pages that sales, entries or expenses changed — a receipt
-// scanned, an expense paid, a sale recorded. Counts after the response: it
+// Tells the open pages that sales, entries, expenses or cash closings changed —
+// a receipt scanned, an expense paid, the cash counted. Counts after the response: it
 // never delays or fails the request it follows.
 const LiveCounter = require("../models/LiveCounter");
 
-const AREAS = ["sales", "entries", "expenses"];
+const AREAS = ["sales", "entries", "expenses", "closings"];
+const PATHS = { "cash-closings": "closings" };
 
 function areasOf(originalUrl) {
-  const area = String(originalUrl).split("?")[0].split("/")[2];
+  const path = String(originalUrl).split("?")[0].split("/")[2];
+  const area = PATHS[path] || path;
   // An approved request may change any of them.
   return area === "approvals" ? AREAS : AREAS.includes(area) ? [area] : [];
 }

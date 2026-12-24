@@ -20,7 +20,7 @@ async function startIntegrationApp(dbName) {
   app.use("/api", require("../../middleware/auditTrail"));
   app.use(require("../../middleware/security").preventNoSqlInjection);
   app.use(["/api/sales", "/api/entries", "/api/expenses", "/api/approvals"], require("../../middleware/cashClosingWatch"));
-  app.use(["/api/sales", "/api/entries", "/api/expenses", "/api/approvals"], require("../../middleware/liveChanges"));
+  app.use(["/api/sales", "/api/entries", "/api/expenses", "/api/cash-closings", "/api/approvals"], require("../../middleware/liveChanges"));
   for (const [path, file] of Object.entries({
     live: "live",
     auth: "auth", users: "users", products: "products", sales: "sales", entries: "entries", expenses: "expenses",

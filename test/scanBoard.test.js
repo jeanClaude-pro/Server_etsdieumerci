@@ -152,6 +152,8 @@ test("expenses are scanned from Validation paiement, by the cashier supervisor a
 test("changes are counted by area; an approved request may touch them all", () => {
   assert.deepEqual(liveChanges.areasOf("/api/sales/receipt/approve?x=1"), ["sales"]);
   assert.deepEqual(liveChanges.areasOf("/api/expenses/payout/scan"), ["expenses"]);
-  assert.deepEqual(liveChanges.areasOf("/api/approvals/1/decision"), ["sales", "entries", "expenses"]);
+  assert.deepEqual(liveChanges.areasOf("/api/approvals/1/decision"), ["sales", "entries", "expenses", "closings"]);
+  assert.deepEqual(liveChanges.areasOf("/api/cash-closings/1/validate"), ["closings"]);
+  assert.deepEqual(liveChanges.areasOf("/api/closings"), ["closings"]);
   assert.deepEqual(liveChanges.areasOf("/api/users"), []);
 });

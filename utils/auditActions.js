@@ -39,6 +39,7 @@ const CATALOGUE = [
   ["PATCH", "/api/entries/:id/restore", "entry.restore", "cash"],
 
   ["GET", "/api/cash-closings", "closing.list", "cash"],
+  ["GET", "/api/cash-closings/counted", "closing.list", "cash"],
   ["GET", "/api/cash-closings/:id", "closing.view", "cash"],
   ["PUT", "/api/cash-closings/draft", "closing.draft", "cash"],
   ["POST", "/api/cash-closings", "closing.submit", "cash"],

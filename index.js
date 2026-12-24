@@ -159,7 +159,7 @@ const MONGO_URI = getMongoUri();
 
 // ====== Use Routes ======
 app.use(["/api/sales", "/api/entries", "/api/expenses", "/api/approvals"], require("./middleware/cashClosingWatch"));
-app.use(["/api/sales", "/api/entries", "/api/expenses", "/api/approvals"], require("./middleware/liveChanges"));
+app.use(["/api/sales", "/api/entries", "/api/expenses", "/api/cash-closings", "/api/approvals"], require("./middleware/liveChanges"));
 app.use("/api/live", require("./routes/live"));
 app.use("/api/products", require("./routes/products"));
 app.use("/api/sales", require("./routes/sales"));
