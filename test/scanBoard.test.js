@@ -2,6 +2,7 @@
 // scanning screens show. Sales live in memory; filters run in mingo.
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const express = require("express");
 const mongoose = require("mongoose");
 const { once } = require("node:events");
@@ -104,29 +105,48 @@ test("a payment confirmed while the exit is being checked lets the goods out", a
   assert.equal((await scan("verify", "exit")).code, "APPROVED");
 });
 
-test("each board belongs to its scanner's roles", async (t) => {
+test("the exit list belongs to the exit scanner's roles; no list exists for payments", async (t) => {
   const { call } = await start(t);
-  for (const [stage, who, status] of [["payment", "exit", 403], ["payment", "manager", 403], ["exit", "cash", 403], ["constructor", "admin", 404]]) {
-    assert.equal((await call("GET", `board/${stage}`, who)).status, status, `${stage} ${who}`);
-  }
+  for (const who of ["cash", "manager"]) assert.equal((await call("GET", "board/exit", who)).status, 403, who);
+  assert.equal(fs.readFileSync(require.resolve("../routes/sales"), "utf8").includes("board/payment"), false);
 });
 
-test("a sale moves from one list to the next as it is scanned", () => {
+test("a sale waits at the exit once paid, and leaves the list once out", () => {
   const day = new Date("2026-12-23T00:00:00+02:00");
   const at = (hour) => new Date(`2026-12-23T${hour}:00:00+02:00`);
   const yesterday = new Date("2026-12-22T15:00:00+02:00");
   const sale = (receipt = {}, extra = {}) => ({ type: "sale", status: "completed", createdAt: at("09"), receiptVerification: { paymentStatus: "pending", approvedAt: null, invalidatedAt: null, exitVerification: { verified: false, verifiedAt: null }, ...receipt }, ...extra });
   const paid = { paymentStatus: "approved", approvedAt: at("10") };
   const out = { ...paid, exitVerification: { verified: true, verifiedAt: at("11") } };
-  const where = (doc) => ["payment", "exit"].flatMap((stage) => Object.entries(boardFilters(stage, day)).filter(([, filter]) => new Query(filter).test(doc)).map(([list]) => `${stage}.${list}`));
-  assert.deepEqual(where(sale()), ["payment.waiting"]);
-  assert.deepEqual(where(sale(paid)), ["payment.done", "exit.waiting"]);
-  assert.deepEqual(where(sale(out)), ["payment.done", "exit.done"]);
-  assert.deepEqual(where(sale(paid, { createdAt: yesterday })), ["payment.done", "exit.waiting"], "sold yesterday, paid today");
-  assert.deepEqual(where(sale({}, { createdAt: yesterday })), []);
+  const where = (doc) => Object.entries(boardFilters(day)).filter(([, filter]) => new Query(filter).test(doc)).map(([list]) => list);
+  assert.deepEqual(where(sale()), []);
+  assert.deepEqual(where(sale(paid)), ["waiting"]);
+  assert.deepEqual(where(sale(out)), ["done"]);
+  assert.deepEqual(where(sale(paid, { createdAt: yesterday })), ["waiting"], "sold yesterday, paid today");
   assert.deepEqual(where(sale({ ...out, approvedAt: yesterday, exitVerification: { verified: true, verifiedAt: yesterday } })), []);
-  for (const gone of [sale({}, { status: "voided" }), sale({ invalidatedAt: at("12") }), sale({}, { type: "expense" })]) assert.deepEqual(where(gone), []);
+  for (const gone of [sale(paid, { status: "voided" }), sale({ ...paid, invalidatedAt: at("12") }), sale(paid, { type: "expense" })]) assert.deepEqual(where(gone), []);
   assert.deepEqual(boardRow({ _id: "x", saleId: "SALE-1", total: 5, items: [{ quantity: 2 }, { quantity: 1 }], ...sale(paid) }).pieces, 3);
+});
+
+test("expenses are scanned from Validation paiement, by the cashier supervisor alone", async (t) => {
+  const { people } = await start(t);
+  const receipts = require("../utils/expenseReceipts");
+  const paid = { _id: oid(), expenseId: "EXP-1", payout: { paidAt: new Date(), paidByName: "cash" } };
+  const confirm = t.mock.method(receipts, "confirmPayout", async () => paid);
+  const app = express();
+  app.use(express.json());
+  app.use("/api/expenses", require("../routes/expenses"));
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const scan = async (who) => (await fetch(`http://127.0.0.1:${server.address().port}/api/expenses/payout/scan`, {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${tokenFor(String(people[who]._id))}` }, body: JSON.stringify({ token: "DEP:0123456789ABCDEF" }),
+  })).status;
+  for (const who of ["admin", "manager", "exit"]) assert.equal(await scan(who), 403, who);
+  assert.equal(confirm.mock.callCount(), 0);
+  // Custom pages do not take away the page of the role.
+  people.cash.permissions = ["/sales"];
+  assert.equal(await scan("cash"), 200);
 });
 
 test("changes are counted by area; an approved request may touch them all", () => {

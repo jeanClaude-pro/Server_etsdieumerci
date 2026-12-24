@@ -863,7 +863,8 @@ const payoutScanLimiter = rateLimit({
 
 // The person who hands over the money, and nobody else. The paper is the
 // proof: a receipt printed yesterday can be scanned today.
-router.post("/payout/scan", authMiddleware, requirePageAccess("/sortiehistory"), requireRole("cashier_supervisor"), payoutScanLimiter, async (req, res) => {
+// Scanned in "Validation paiement" (page of fixed roles).
+router.post("/payout/scan", authMiddleware, requirePageAccess("/payment-approval"), requireRole("cashier_supervisor"), payoutScanLimiter, async (req, res) => {
   try {
     const expense = await receipts.confirmPayout({ user: req.user }, req.body?.token, requestKeyOf(req));
     receiptAudit(res, expense);

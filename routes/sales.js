@@ -1391,15 +1391,11 @@ router.get("/reservations/all", authMiddleware, requirePageAccess("/sales"), asy
 // The very scan already recorded, sent again because its answer was lost.
 const sameScan = (key, storedKey, person, req) => Boolean(key && storedKey === key && String(person?._id || person) === String(req.user._id));
 
-/** ---------- RECEIPTS WAITING AND HANDLED TODAY (beside each scanner) ---------- **/
-const BOARD_ROLES = { payment: ["cashier_supervisor", "admin"], exit: ["inventory_manager", "admin"] };
-router.get("/receipt/board/:stage", authMiddleware, async (req, res) => {
-  const roles = Object.hasOwn(BOARD_ROLES, req.params.stage) ? BOARD_ROLES[req.params.stage] : null;
-  if (!roles) return res.status(404).json({ message: "Not found" });
-  if (!roles.includes(req.user.role)) return res.status(403).json({ code: "ACCESS_DENIED", message: "ACCÈS REFUSÉ" });
+/** ---------- RECEIPTS WAITING AT THE EXIT, AND OUT TODAY ---------- **/
+router.get("/receipt/board/exit", authMiddleware, requireReceiptRole(["inventory_manager", "admin"]), async (_req, res) => {
   try {
     res.set("Cache-Control", "no-store");
-    return res.json(await scanBoard(req.params.stage));
+    return res.json(await scanBoard());
   } catch (error) {
     console.error("Receipt board error:", error?.name || "Error");
     return res.status(500).json({ message: "Internal server error" });
