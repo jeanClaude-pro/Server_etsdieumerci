@@ -9,6 +9,7 @@ const { limitHistoryToToday, limitRecordToToday } = require("../utils/historySco
 const { publicError, sendEmail } = require("../utils/emailService");
 const { requestKeyOf, withoutRequestKey } = require("../utils/requestKey");
 const { normalizeAmountSnapshot } = require("../utils/salePricing");
+const { UNSUPPORTED_PAYMENT_METHOD, expensePaymentFilter, expensePaymentMethod } = require("../utils/paymentMethods");
 const { calculateValidationRate } = require("../utils/financialCalculations");
 const { enqueueNotification } = require("../utils/notifications/service");
 const { requireAdminApproval } = require("../utils/changeRequests");
@@ -385,17 +386,6 @@ async function sendExpenseDeletionNotification(expenseInfo, deletedBy) {
   }
 }
 
-// Helper function to normalize payment method
-function normalizePaymentMethod(pm) {
-  const v = String(pm || "cash").toLowerCase();
-  if (v === "cash") return "cash";
-  if (v === "card") return "card";
-  if (["mpesa", "m-pesa", "bank", "transfer", "wire", "bank transfer"].includes(v)) {
-    return "bank";
-  }
-  return "other";
-}
-
 // Helper function to sanitize input
 function sanitizeInput(input) {
   return String(input || "").trim();
@@ -453,6 +443,8 @@ const expenseApproval = {
       }
       if (expense.status !== "pending") return { status: 403, error: "Only administrators can edit validated or rejected expenses" };
       if (expense.recordedBy !== req.user?.id) return { status: 403, error: "You can only edit your own pending expenses" };
+      const method = expensePaymentMethod(paymentMethod, expense.paymentMethod);
+      if (!method) return { status: 400, ...UNSUPPORTED_PAYMENT_METHOD };
       const sameAmount = Number(expense.enteredAmount ?? expense.amount) === value;
       return {
         resourceId: expense._id,
@@ -464,7 +456,7 @@ const expenseApproval = {
           recipientPhone: sanitizeInput(recipientPhone).replace(/\s+/g, ""),
           amount: value,
           currency: req.body.enteredCurrency || (sameAmount ? expense.enteredCurrency || "USD" : "USD"),
-          paymentMethod: normalizePaymentMethod(paymentMethod),
+          paymentMethod: method,
           status: expense.status,
         },
         reason: updateReason,
@@ -571,9 +563,8 @@ router.get("/", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), 
     }
     
     // 3. Apply payment method filter if provided
-    if (paymentMethod && ["cash", "card", "bank", "mpesa", "other"].includes(paymentMethod)) {
-      filter.paymentMethod = paymentMethod;
-    }
+    const methodFilter = expensePaymentFilter(paymentMethod);
+    if (methodFilter) filter.paymentMethod = methodFilter;
     
     // 4. Apply recordedBy filter if provided
     if (recordedBy) {
@@ -741,7 +732,8 @@ router.post("/", authMiddleware, requirePageAccess("/sortie"), async (req, res) 
       res.locals.audit = { identityMismatch: true, summary: { claimedRecordedBy: String(recordedBy).slice(0, 80) } };
     }
 
-    const normalizedPM = normalizePaymentMethod(paymentMethod);
+    const normalizedPM = expensePaymentMethod(paymentMethod);
+    if (!normalizedPM) return res.status(400).json(UNSUPPORTED_PAYMENT_METHOD);
 
     const requestKey = requestKeyOf(req);
     // An answer lost on the way: the same expense is recorded once.
@@ -1075,14 +1067,14 @@ router.put("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"
     const sanitizedRecipientPhone = sanitizeInput(recipientPhone).replace(/\s+/g, "");
     const sanitizedUpdateReason = sanitizeInput(updateReason);
 
-    const normalizedPM = normalizePaymentMethod(paymentMethod);
-
     // Check if expense exists
     const existingExpense = await Expense.findById(req.params.id);
     if (!existingExpense) {
       return res.status(404).json({ error: "Expense not found" });
     }
     if (existingExpense.expenseType === "repayment") return res.status(409).json({ error: "Repayment expenses are immutable; reject a pending request and create a new one" });
+    const normalizedPM = expensePaymentMethod(paymentMethod, existingExpense.paymentMethod);
+    if (!normalizedPM) return res.status(400).json(UNSUPPORTED_PAYMENT_METHOD);
 
     // Authorization check for editing validated/rejected expenses
     if (existingExpense.status !== "pending") {

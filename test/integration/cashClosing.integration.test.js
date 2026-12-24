@@ -743,7 +743,7 @@ test("money given on another day than its validation explains both closings and 
 
 test("the reports compare the counted cash with the net cash, for administrators only", async () => {
   await sale(400);
-  await sale(90, { method: "mpesa" });
+  await sale(90, { method: "transfer" });
   await sale(30, { paid: false });
   const { closing } = ok(await submit(cash(380)), 201);
   assert.equal(closing.gapUSD, undefined);

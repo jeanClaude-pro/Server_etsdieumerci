@@ -26,6 +26,7 @@ const { buildWalkInCustomer } = require("../utils/walkInCustomer");
 const { enqueueNotification } = require("../utils/notifications/service");
 const { requireAdminApproval } = require("../utils/changeRequests");
 const { requestKeyOf } = require("../utils/requestKey");
+const { UNSUPPORTED_PAYMENT_METHOD, salePaymentMethod } = require("../utils/paymentMethods");
 const { scanBoard } = require("../utils/scanBoard");
 const { buildScanStatsPipeline, RECEIPT_SCANNER_CUTOFF } = require("../utils/scanStats");
 const {
@@ -210,19 +211,6 @@ function editableSaleSnapshot(sale) {
     type: sale.type,
     notes: sale.notes || "",
   };
-}
-
-// normalize to the Sale model enum
-function normalizePaymentMethod(pm) {
-  const v = String(pm || "cash").toLowerCase();
-  if (v === "cash") return "cash";
-  if (v === "card") return "card";
-  if (
-    ["mpesa", "m-pesa", "bank", "transfer", "wire", "bank transfer"].includes(v)
-  ) {
-    return "transfer";
-  }
-  return "other";
 }
 
 // Helper function to update customer data (FIXED)
@@ -584,7 +572,7 @@ router.get("/", authMiddleware, requirePageAccess("/sales"), limitHistoryToToday
     }
 
     if (paymentMethod) {
-      const normalizedPayment = normalizePaymentMethod(paymentMethod);
+      const normalizedPayment = salePaymentMethod(paymentMethod) || "other";
       filter.paymentMethod = normalizedPayment;
     }
 
@@ -828,7 +816,7 @@ router.get("/scan-stats", authMiddleware, requirePageAccess("/sales"), limitHist
 
     if (req.query.customerPhone) match["customer.phone"] = req.query.customerPhone;
     if (req.query.paymentMethod) {
-      match.paymentMethod = normalizePaymentMethod(req.query.paymentMethod);
+      match.paymentMethod = salePaymentMethod(req.query.paymentMethod) || "other";
     }
     if (req.query.search) {
       const escaped = String(req.query.search).slice(0, 100)
@@ -948,7 +936,8 @@ router.post("/", authMiddleware, requirePageAccess("/"), async (req, res) => {
       return res.status(410).json({ error: "Le module Réservation a été supprimé" });
     }
 
-    const normalizedPM = normalizePaymentMethod(paymentMethod);
+    const normalizedPM = salePaymentMethod(paymentMethod);
+    if (!normalizedPM) return res.status(400).json(UNSUPPORTED_PAYMENT_METHOD);
 
     // 🔹 HANDLE EXPENSE TYPE
     if (type === "expense") {
@@ -1298,7 +1287,7 @@ router.get("/reservations/all", authMiddleware, requirePageAccess("/sales"), asy
     } else {
       filter.status = { $in: ["pending", "completed"] };
     }
-    if (paymentMethod) filter.paymentMethod = normalizePaymentMethod(paymentMethod);
+    if (paymentMethod) filter.paymentMethod = salePaymentMethod(paymentMethod) || "other";
     if (search) {
       const escaped = String(search).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const regex = { $regex: escaped, $options: "i" };
@@ -2080,7 +2069,8 @@ router.put("/:id", authMiddleware, requirePageAccess("/sales"), limitRecordToTod
       return res.status(409).json({ error: "Une modification est déjà en attente d'approbation" });
     }
 
-    const normalizedPM = normalizePaymentMethod(paymentMethod);
+    const normalizedPM = salePaymentMethod(paymentMethod, originalSale.paymentMethod);
+    if (!normalizedPM) return res.status(400).json(UNSUPPORTED_PAYMENT_METHOD);
 
     // 🔹 HANDLE EXPENSE EDITING
     if (originalSale.type === "expense" || type === "expense") {

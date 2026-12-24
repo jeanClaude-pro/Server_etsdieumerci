@@ -9,6 +9,7 @@ const { enqueueNotification } = require("../utils/notifications/service");
 const { limitHistoryToToday, limitRecordToToday } = require("../utils/historyScope");
 const { requestKeyOf, withoutRequestKey } = require("../utils/requestKey");
 const { normalizeAmountSnapshot } = require("../utils/salePricing");
+const { UNSUPPORTED_PAYMENT_METHOD, salePaymentMethod } = require("../utils/paymentMethods");
 const { CARRY_FORWARD, EXTERNAL_ENTRY_MATCH, isCarryForward } = require("../utils/entryClassification");
 const {
   buildTimeframeFilter: buildBusinessTimeframeFilter,
@@ -173,19 +174,6 @@ function refuseSystemEntry(res) {
     code: "SYSTEM_ENTRY",
     error: "Le report de caisse est généré par la clôture de caisse et ne peut pas être modifié ici.",
   });
-}
-
-// Normalize payment method (same as your sales route)
-function normalizePaymentMethod(pm) {
-  const v = String(pm || "cash").toLowerCase();
-  if (v === "cash") return "cash";
-  if (v === "card") return "card";
-  if (
-    ["mpesa", "m-pesa", "bank", "transfer", "wire", "bank transfer"].includes(v)
-  ) {
-    return "transfer";
-  }
-  return "other";
 }
 
 // Keep only the known sender fields as trimmed strings
@@ -457,7 +445,8 @@ router.post("/", authMiddleware, requirePageAccess("/entry"), async (req, res) =
       });
     }
 
-    const normalizedPM = normalizePaymentMethod(paymentMethod);
+    const normalizedPM = salePaymentMethod(paymentMethod);
+    if (!normalizedPM) return res.status(400).json(UNSUPPORTED_PAYMENT_METHOD);
     let amountSnapshot;
     try {
       amountSnapshot = normalizeAmountSnapshot(req.body);
@@ -591,7 +580,8 @@ router.put("/:id", authMiddleware, requirePageAccess("/entry", "/entryhistory"),
       });
     }
 
-    const normalizedPM = normalizePaymentMethod(paymentMethod);
+    const normalizedPM = salePaymentMethod(paymentMethod, originalEntry.paymentMethod);
+    if (!normalizedPM) return res.status(400).json(UNSUPPORTED_PAYMENT_METHOD);
     const entryAmount = parseFloat(amount);
     let amountSnapshot;
     try {
