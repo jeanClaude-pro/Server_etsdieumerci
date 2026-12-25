@@ -217,8 +217,49 @@ test("the supervisor never receives the expected amounts, before or after", asyn
   }
 });
 
-test("only the cashier supervisor declares, only an administrator decides", async () => {
-  refused(await submit(cash(1), admin), 403);
+test("an administrator can count the cash too, with the same rules", async () => {
+  await sale(400);
+  refused(await submit({ physicalCashUSD: 10, physicalCashFC: 5000 }, admin), 400, "USD_ONLY");
+  const headers = { "X-Idempotency-Key": crypto.randomUUID() };
+  const { closing } = ok(await submit(cash(430, 0, { observations: "Il y a 30 de trop" }), admin, headers), 201);
+  assert.equal(ok(await submit(cash(430, 0, { observations: "Il y a 30 de trop" }), admin, headers)).closing.id, closing.id, "sent twice, recorded once");
+  refused(await submit(cash(400)), 409, "ALREADY_DECLARED");
+  const { closing: full, events } = await detail(closing.id);
+  assert.deepEqual([full.declaredByName, full.expectedPhysicalCashUSD, full.discrepancyUSD, full.outcome], ["patron", 400, 30, "surplus"]);
+  assert.deepEqual([events[0].type, events[0].actorName, events[0].actorRole], ["submitted", "patron", "admin"]);
+
+  // The supervisor learns that the day is closed, never the difference or the note about it.
+  const seen = await today();
+  assert.deepEqual([seen.closing.declaredByName, seen.closing.observations, seen.canCorrect, seen.canResubmit], ["patron", "", false, false]);
+  assert.equal((await today(admin)).closing.observations, "Il y a 30 de trop");
+  refused(await app.api("POST", `/cash-closings/${closing.id}/correction`, cash(400, 0, { reason: "Essai" }), cashier), 403);
+
+  const { data } = ok(await app.api("GET", `/cash-closings/counted?from=${D1}&to=${D1}`, undefined, admin));
+  assert.deepEqual([data.days[0].countedUSD, data.days[0].gapUSD, data.days[0].declaredByName], [430, 30, "patron"]);
+  ok(await act(closing.id, "validate"));
+});
+
+test("an administrator and a supervisor at the same instant: one closing", async () => {
+  const answers = await Promise.all([submit(cash(10), admin), submit(cash(20)), submit(cash(30), admin2)]);
+  assert.deepEqual(answers.map((answer) => answer.status).sort(), [201, 409, 409]);
+  assert.equal(await CashClosing.countDocuments({ status: "submitted" }), 1);
+});
+
+test("an administrator can redo a rejected count; another supervisor cannot", async () => {
+  await sale(100);
+  const { closing } = ok(await submit(cash(60)), 201);
+  ok(await act(closing.id, "reject", { reason: "Recompter" }));
+  refused(await app.api("POST", `/cash-closings/${closing.id}/resubmit`, cash(100), cashier2), 403, "NOT_YOUR_CLOSING");
+  refused(await app.api("POST", `/cash-closings/${closing.id}/resubmit`, cash(100), manager), 403);
+  assert.equal((await today(admin)).canResubmit, true);
+  ok(await app.api("POST", `/cash-closings/${closing.id}/resubmit`, cash(100), admin));
+  const { closing: full, events } = await detail(closing.id);
+  assert.deepEqual([full.declaredByName, full.outcome, full.revision], ["patron", "balanced", 2]);
+  assert.equal(events[0].before.physicalCashUSD, 60, "the first count stays in the history");
+  assert.ok(events.some((event) => event.type === "submitted" && event.actorName === "superviseur"));
+});
+
+test("supervisors and administrators declare, only an administrator decides", async () => {
   refused(await submit(cash(1), manager), 403);
   await User.updateOne({ _id: manager }, { $set: { permissions: ["/reports/cash-closing", "/reports"] } });
   refused(await submit(cash(1), manager), 403);

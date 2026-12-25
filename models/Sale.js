@@ -327,8 +327,6 @@ saleSchema.index({ "receiptVerification.tokenHash": 1 }, { sparse: true, unique:
 saleSchema.index({ "receiptVerification.invalidatedTokenHashes": 1 }, { sparse: true });
 // Cash received per day (utils/cashFlow.js).
 saleSchema.index({ "receiptVerification.approvedAt": 1 }, { sparse: true });
-// Goods let out per day (utils/scanBoard.js).
-saleSchema.index({ "receiptVerification.exitVerification.verifiedAt": 1 }, { sparse: true });
 saleSchema.index({ "saleEditApproval.status": 1, "saleEditApproval.requestedAt": -1 });
 saleSchema.index(
   { createdBy: 1, clientRequestId: 1 },

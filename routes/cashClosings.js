@@ -1,6 +1,6 @@
-// Daily cash closing (/reports/cash-closing). The cashier supervisor declares
-// the counted cash; administrators compare, review and carry it forward. The
-// rules are in utils/cashClosing.js.
+// Daily cash closing (/reports/cash-closing). The cashier supervisor or an
+// administrator declares the counted cash; administrators compare, review and
+// carry it forward. The rules are in utils/cashClosing.js.
 const express = require("express");
 const authMiddleware = require("../middleware/auth");
 const { requireRole, validateObjectIdParam } = require("../middleware/security");
@@ -19,9 +19,9 @@ const router = express.Router();
 router.use(authMiddleware, requirePageAccess("/reports/cash-closing"));
 router.param("id", validateObjectIdParam("cash closing ID"));
 
-// Counting the drawer is the supervisor's job alone: the person who reviews
-// the difference never declares the count.
-const supervisorOnly = requireRole("cashier_supervisor");
+// One closing per day, whoever counts. The name of the person who counted and
+// of the one who validated both stay in the history.
+const canDeclare = requireRole("cashier_supervisor", "admin");
 
 const context = (req, res) => ({
   user: req.user,
@@ -62,7 +62,7 @@ const handle = (work) => async (req, res) => {
   }
 };
 
-// ------------------------------------------------- cashier supervisor
+// --------------------------------------------------------- counting
 
 router.get("/today", handle(async (req, res) => {
   const businessDate = currentBusinessDate();
@@ -80,26 +80,28 @@ router.get("/today", handle(async (req, res) => {
   ]);
   const correctionPending = closing ? await service.hasPendingCorrection(closing._id) : false;
   const own = closing && String(closing.declaredBy) === String(req.user._id);
+  const isAdmin = req.user.role === "admin";
   res.json({
     success: true,
     businessDate,
     rate: rate ? { rate: rate.rate, effectiveFrom: rate.effectiveFrom } : null,
-    closing: service.supervisorView(closing, { correctionPending }),
+    // A note written by somebody else may speak of the difference.
+    closing: service.supervisorView(closing, { correctionPending, withNote: Boolean(own || isAdmin) }),
     canCorrect: Boolean(own && closing.status === "submitted" && !correctionPending),
-    canResubmit: Boolean(own && closing.status === "rejected"),
+    canResubmit: Boolean((own || isAdmin) && closing?.status === "rejected"),
     draft: closing ? null : service.supervisorView(draft),
     rejected: rejected.map((item) => service.supervisorView(item)),
     receiptsToScan,
   });
 }));
 
-router.put("/draft", supervisorOnly, handle(async (req, res) => {
+router.put("/draft", canDeclare, handle(async (req, res) => {
   const draft = await service.saveDraft(context(req, res), req.body);
   journal(res, draft);
   res.json({ success: true, draft: service.supervisorView(draft) });
 }));
 
-router.post("/", supervisorOnly, handle(async (req, res) => {
+router.post("/", canDeclare, handle(async (req, res) => {
   const key = String(req.get("X-Idempotency-Key") || "").trim();
   if (key && !/^[A-Za-z0-9_-]{16,128}$/.test(key)) throw new service.ClosingError(400, "INVALID_KEY", "Invalid idempotency key");
   const { closing, replayed } = await service.submitClosing(context(req, res), req.body, key || null);
@@ -107,7 +109,7 @@ router.post("/", supervisorOnly, handle(async (req, res) => {
   res.status(replayed ? 200 : 201).json({ success: true, closing: service.supervisorView(closing) });
 }));
 
-router.post("/:id/resubmit", supervisorOnly, handle(async (req, res) => {
+router.post("/:id/resubmit", canDeclare, handle(async (req, res) => {
   const closing = await service.resubmitClosing(context(req, res), req.params.id, req.body);
   journal(res, closing, { discrepancy: closing.outcome !== "balanced" });
   res.json({ success: true, closing: service.supervisorView(closing) });

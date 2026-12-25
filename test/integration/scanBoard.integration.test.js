@@ -20,28 +20,26 @@ test.before(async () => {
 });
 test.after(async () => { await app?.stop(); });
 
-test("sale, payment scan, exit scan: each screen follows, and the sales history too", async () => {
-  const board = async () => ok(await app.api("GET", "/sales/receipt/board/exit", undefined, guard));
+test("sale, payment scan, exit scan: the sales history follows", async () => {
+  const receipt = async () => ok(await app.api("GET", "/sales", undefined, admin)).data[0].receiptVerification;
   const live = async () => ok(await app.api("GET", "/live", undefined, guard)).sales;
   const start = await live();
   const sale = ok(await app.api("POST", "/sales", {
     customer: { name: "Alice" }, isWalkIn: true, paymentMethod: "cash", exchangeRate: 2800,
     items: [{ productId: String(product._id), quantity: 2, price: 10, enteredPrice: 10, enteredCurrency: "USD" }],
   }, cashier), 201);
-  assert.equal((await board()).waitingCount, 0);
+  assert.equal((await receipt()).paymentStatus, "pending");
 
   const scan = (mode, who, key = crypto.randomUUID()) => app.api("POST", `/sales/receipt/${mode}`, { token: sale.receiptToken }, who, { "X-Idempotency-Key": key });
   const key = crypto.randomUUID();
   assert.equal(ok(await scan("approve", cashier, key)).code, "APPROVED");
   assert.equal(ok(await scan("approve", cashier, key)).code, "APPROVED");
   assert.equal(ok(await scan("approve", cashier)).code, "ALREADY_APPROVED");
-  const waiting = await board();
-  assert.deepEqual([waiting.waitingCount, waiting.waiting[0].receiptNumber, waiting.waiting[0].pieces, waiting.waiting[0].paidBy], [1, sale.saleId, 2, "awa"]);
+  const paid = await receipt();
+  assert.deepEqual([paid.paymentStatus, paid.approvedBy.username, paid.exitVerification.verified], ["approved", "awa", false]);
 
   const outs = await Promise.all([1, 2, 3].map(() => scan("verify", guard)));
   assert.deepEqual(outs.map((answer) => answer.body.code).sort(), ["ALREADY_VERIFIED", "ALREADY_VERIFIED", "APPROVED"]);
-  const done = await board();
-  assert.deepEqual([done.waitingCount, done.done[0].receiptNumber, done.done[0].outBy], [0, sale.saleId, "luc"]);
   await app.settle();
   assert.ok(await live() > start);
 

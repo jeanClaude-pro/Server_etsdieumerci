@@ -96,8 +96,8 @@ router.get("/history", authMiddleware, async (req, res) => {
       });
     }
 
-    const { limit = 50 } = req.query;
-    const history = await ExchangeRate.getRateHistory(parseInt(limit));
+    const limit = Math.min(200, Math.max(1, Number.parseInt(req.query.limit, 10) || 50));
+    const history = await ExchangeRate.getRateHistory(limit);
 
     res.json({
       history,

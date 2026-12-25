@@ -27,7 +27,6 @@ const { enqueueNotification } = require("../utils/notifications/service");
 const { requireAdminApproval } = require("../utils/changeRequests");
 const { requestKeyOf } = require("../utils/requestKey");
 const { UNSUPPORTED_PAYMENT_METHOD, salePaymentMethod } = require("../utils/paymentMethods");
-const { scanBoard } = require("../utils/scanBoard");
 const { buildScanStatsPipeline, RECEIPT_SCANNER_CUTOFF } = require("../utils/scanStats");
 const {
   createReceiptToken,
@@ -62,14 +61,12 @@ function receiptPayloadGuard(req, res, next) {
   next();
 }
 
+// The code of a receipt goes to whoever may open a sales screen, or to whom an
+// administrator gave the right to reprint: a session alone is not enough.
+const requireSalesScreen = requirePageAccess("/", "/sales");
 function requireReceiptReprintPermission(req, res, next) {
-  const authenticatedRoles = ["admin", "manager", "inventory_manager", "cashier_supervisor", "staff"];
-  const allowed = authenticatedRoles.includes(req.user.role) ||
-    req.user.actionPermissions?.includes("reprint_receipts");
-  if (!allowed) {
-    return res.status(403).json({ message: "Access denied" });
-  }
-  next();
+  if (req.user.actionPermissions?.includes("reprint_receipts")) return next();
+  return requireSalesScreen(req, res, next);
 }
 
 // A cancelled or superseded receipt shown at the cash desk or the exit is an
@@ -1379,17 +1376,6 @@ router.get("/reservations/all", authMiddleware, requirePageAccess("/sales"), asy
 
 // The very scan already recorded, sent again because its answer was lost.
 const sameScan = (key, storedKey, person, req) => Boolean(key && storedKey === key && String(person?._id || person) === String(req.user._id));
-
-/** ---------- RECEIPTS WAITING AT THE EXIT, AND OUT TODAY ---------- **/
-router.get("/receipt/board/exit", authMiddleware, requireReceiptRole(["inventory_manager", "admin"]), async (_req, res) => {
-  try {
-    res.set("Cache-Control", "no-store");
-    return res.json(await scanBoard());
-  } catch (error) {
-    console.error("Receipt board error:", error?.name || "Error");
-    return res.status(500).json({ message: "Internal server error" });
-  }
-});
 
 /** ---------- RECEIPT PAYMENT APPROVAL (cashier supervisor/admin only) ---------- **/
 router.post(

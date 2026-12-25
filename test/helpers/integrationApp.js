@@ -8,6 +8,15 @@ const mongoose = require("mongoose");
 const { MongoMemoryReplSet } = require("mongodb-memory-server-core");
 const { replicaSetOptions } = require("./mongodbTestConfig");
 
+// Every router of index.js, at the same address. endpointAccess.integration
+// checks that none is missing.
+const ROUTERS = {
+  live: "live", auth: "auth", users: "users", products: "products", sales: "sales", customers: "customers", categories: "categories",
+  print: "print", entries: "entries", expenses: "expenses", "exchange-rates": "exchangeRates", analytics: "analytics",
+  approvals: "approvals", "cash-closings": "cashClosings", creditors: "creditors", dashboard: "dashboard",
+  notifications: "notifications", settings: "settings", audit: "audit",
+};
+
 async function startIntegrationApp(dbName) {
   process.env.JWT_SECRET = "integration-test-secret-0123456789abcdef";
   process.env.RECEIPT_TOKEN_ENCRYPTION_KEY = crypto.randomBytes(32).toString("base64");
@@ -21,12 +30,7 @@ async function startIntegrationApp(dbName) {
   app.use(require("../../middleware/security").preventNoSqlInjection);
   app.use(["/api/sales", "/api/entries", "/api/expenses", "/api/approvals"], require("../../middleware/cashClosingWatch"));
   app.use(["/api/sales", "/api/entries", "/api/expenses", "/api/cash-closings", "/api/approvals"], require("../../middleware/liveChanges"));
-  for (const [path, file] of Object.entries({
-    live: "live",
-    auth: "auth", users: "users", products: "products", sales: "sales", entries: "entries", expenses: "expenses",
-    "exchange-rates": "exchangeRates", analytics: "analytics", approvals: "approvals", "cash-closings": "cashClosings",
-    notifications: "notifications", settings: "settings", audit: "audit",
-  })) app.use(`/api/${path}`, require(`../../routes/${file}`));
+  for (const [path, file] of Object.entries(ROUTERS)) app.use(`/api/${path}`, require(`../../routes/${file}`));
   await Promise.all(Object.values(mongoose.models).map((Model) => Model.init()));
 
   const server = app.listen(0, "127.0.0.1");
@@ -70,7 +74,7 @@ async function startIntegrationApp(dbName) {
   }
 
   const settle = (ms = 150) => new Promise((resolve) => setTimeout(resolve, ms));
-  return { api, at, from, stop, settle };
+  return { api, at, base, from, stop, settle };
 }
 
-module.exports = { startIntegrationApp };
+module.exports = { ROUTERS, startIntegrationApp };

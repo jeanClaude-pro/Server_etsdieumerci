@@ -3,6 +3,10 @@ const router = express.Router();
 const ShopSettings = require("../models/ShopSettings");
 const authMiddleware = require("../middleware/auth");
 const { enqueueNotification } = require("../utils/notifications/service");
+const { requireAdmin } = require("../utils/accessPolicy");
+
+const RECEIPT_FIELDS = ["shopName", "shopAddress", "shopNumber", "shopRegistration", "receiptFooter"];
+const MAX_LENGTH = 300; // a line or two of an 80 mm receipt
 
 router.use(authMiddleware);
 
@@ -26,20 +30,16 @@ router.get("/receipt", async (req, res) => {
 });
 
 // PUT receipt settings — admin only
-router.put("/receipt", async (req, res) => {
+router.put("/receipt", requireAdmin, async (req, res) => {
   try {
-    if (req.user.role !== "admin") {
-      return res.status(403).json({ message: "Accès refusé. Réservé aux administrateurs." });
+    const body = req.body || {};
+    const given = RECEIPT_FIELDS.filter((field) => body[field] !== undefined);
+    if (given.some((field) => typeof body[field] !== "string" || body[field].length > MAX_LENGTH)) {
+      return res.status(400).json({ message: `Chaque ligne du reçu est un texte de ${MAX_LENGTH} caractères au plus` });
     }
-    const { shopName, shopAddress, shopNumber, shopRegistration, receiptFooter } =
-      req.body;
 
     const settings = await getOrCreateSettings();
-    if (shopName !== undefined) settings.shopName = shopName;
-    if (shopAddress !== undefined) settings.shopAddress = shopAddress;
-    if (shopNumber !== undefined) settings.shopNumber = shopNumber;
-    if (shopRegistration !== undefined) settings.shopRegistration = shopRegistration;
-    if (receiptFooter !== undefined) settings.receiptFooter = receiptFooter;
+    for (const field of given) settings[field] = body[field];
 
     await settings.save();
     void enqueueNotification("config.receipt_settings_changed", {

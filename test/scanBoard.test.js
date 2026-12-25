@@ -1,8 +1,6 @@
-// The scans of sale receipts: what each one answers, and what the two
-// scanning screens show. Sales live in memory; filters run in mingo.
+// The scans of sale receipts: what each one answers. Sales live in memory; filters run in mingo.
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const express = require("express");
 const mongoose = require("mongoose");
 const { once } = require("node:events");
@@ -16,7 +14,6 @@ const RevokedToken = require("../models/RevokedToken");
 const Sale = require("../models/Sale");
 const liveChanges = require("../middleware/liveChanges");
 const { hashReceiptToken } = require("../utils/receiptTokenCrypto");
-const { boardFilters, boardRow } = require("../utils/scanBoard");
 const { installFakeNotificationDb } = require("./helpers/fakeNotificationDb");
 const { tokenFor } = require("./helpers/auth");
 
@@ -61,7 +58,7 @@ async function start(t) {
       method, headers: { "Content-Type": "application/json", Authorization: `Bearer ${tokenFor(String(people[who]._id))}`, ...(key ? { "X-Idempotency-Key": key } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
-    return { status: response.status, body: await response.json() };
+    return { status: response.status, body: await response.json().catch(() => null) };
   };
   const scan = async (mode, who, key) => (await call("POST", mode, who, { token: TOKEN }, key)).body;
   sales.push({
@@ -105,27 +102,9 @@ test("a payment confirmed while the exit is being checked lets the goods out", a
   assert.equal((await scan("verify", "exit")).code, "APPROVED");
 });
 
-test("the exit list belongs to the exit scanner's roles; no list exists for payments", async (t) => {
+test("no list of receipts is served to the scanning screens", async (t) => {
   const { call } = await start(t);
-  for (const who of ["cash", "manager"]) assert.equal((await call("GET", "board/exit", who)).status, 403, who);
-  assert.equal(fs.readFileSync(require.resolve("../routes/sales"), "utf8").includes("board/payment"), false);
-});
-
-test("a sale waits at the exit once paid, and leaves the list once out", () => {
-  const day = new Date("2026-12-23T00:00:00+02:00");
-  const at = (hour) => new Date(`2026-12-23T${hour}:00:00+02:00`);
-  const yesterday = new Date("2026-12-22T15:00:00+02:00");
-  const sale = (receipt = {}, extra = {}) => ({ type: "sale", status: "completed", createdAt: at("09"), receiptVerification: { paymentStatus: "pending", approvedAt: null, invalidatedAt: null, exitVerification: { verified: false, verifiedAt: null }, ...receipt }, ...extra });
-  const paid = { paymentStatus: "approved", approvedAt: at("10") };
-  const out = { ...paid, exitVerification: { verified: true, verifiedAt: at("11") } };
-  const where = (doc) => Object.entries(boardFilters(day)).filter(([, filter]) => new Query(filter).test(doc)).map(([list]) => list);
-  assert.deepEqual(where(sale()), []);
-  assert.deepEqual(where(sale(paid)), ["waiting"]);
-  assert.deepEqual(where(sale(out)), ["done"]);
-  assert.deepEqual(where(sale(paid, { createdAt: yesterday })), ["waiting"], "sold yesterday, paid today");
-  assert.deepEqual(where(sale({ ...out, approvedAt: yesterday, exitVerification: { verified: true, verifiedAt: yesterday } })), []);
-  for (const gone of [sale(paid, { status: "voided" }), sale({ ...paid, invalidatedAt: at("12") }), sale(paid, { type: "expense" })]) assert.deepEqual(where(gone), []);
-  assert.deepEqual(boardRow({ _id: "x", saleId: "SALE-1", total: 5, items: [{ quantity: 2 }, { quantity: 1 }], ...sale(paid) }).pieces, 3);
+  for (const list of ["board/exit", "board/payment"]) for (const who of ["admin", "exit", "cash"]) assert.equal((await call("GET", list, who)).status, 404, `${who} ${list}`);
 });
 
 test("expenses are scanned from Validation paiement, by the cashier supervisor alone", async (t) => {

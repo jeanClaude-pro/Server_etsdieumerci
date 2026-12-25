@@ -320,13 +320,17 @@ async function submitClosing(ctx, body, submissionKey = null) {
   }
 }
 
-/** New count after a rejection; the rejected values stay in the history. */
+/**
+ * New count after a rejection, by the person who declared it or by an
+ * administrator, who then becomes its author. The rejected values and their
+ * author stay in the history.
+ */
 async function resubmitClosing(ctx, id, body) {
   const declaration = parseDeclaration(body);
   return runTransaction(async (session) => {
     const closing = await load(id, session);
-    if (String(closing.declaredBy) !== String(ctx.user._id)) {
-      throw new ClosingError(403, "NOT_YOUR_CLOSING", "Seul le superviseur qui a déclaré la caisse peut la déclarer à nouveau");
+    if (ctx.user.role !== "admin" && String(closing.declaredBy) !== String(ctx.user._id)) {
+      throw new ClosingError(403, "NOT_YOUR_CLOSING", "Seul le superviseur qui a déclaré la caisse, ou un administrateur, peut la déclarer à nouveau");
     }
     if (closing.status !== "rejected") throw new ClosingError(409, "NOT_REJECTED", "Seule une clôture rejetée peut être déclarée à nouveau");
     const rate = closing.exchangeRateSnapshot.rate; // the day keeps its rate
@@ -337,6 +341,8 @@ async function resubmitClosing(ctx, id, body) {
       ...compare(declaration, expected, rate),
       status: "submitted",
       submittedAt: new Date(),
+      declaredBy: ctx.user._id,
+      declaredByName: ctx.user.username,
       revision: closing.revision + 1,
       reviewRequired: false,
       reviewDetectedAt: null,
@@ -732,7 +738,7 @@ async function adjustOpening(ctx, id, body) {
  * expected cash, the net cash and the difference are never sent, before or
  * after the submission, so the count stays an honest count.
  */
-function supervisorView(closing, { correctionPending = false } = {}) {
+function supervisorView(closing, { correctionPending = false, withNote = true } = {}) {
   if (!closing) return null;
   return {
     id: String(closing._id),
@@ -744,7 +750,7 @@ function supervisorView(closing, { correctionPending = false } = {}) {
     normalizedPhysicalCashUSD: closing.normalizedPhysicalCashUSD ?? null,
     normalizedPhysicalCashFC: closing.normalizedPhysicalCashFC ?? null,
     exchangeRate: closing.exchangeRateSnapshot?.rate ?? null,
-    observations: closing.observations || "",
+    observations: withNote ? closing.observations || "" : "",
     submittedAt: closing.submittedAt || null,
     validatedAt: closing.validatedAt || null,
     rejectionReason: closing.status === "rejected" ? closing.rejectionReason : "",

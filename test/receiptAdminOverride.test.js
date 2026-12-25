@@ -15,8 +15,8 @@ const routeStart = salesRoutes.indexOf('"/receipt-control/admin-mark-complete"')
 const routeEnd = salesRoutes.indexOf('router.get("/:id"', routeStart);
 const overrideRoute = salesRoutes.slice(routeStart, routeEnd);
 
-test("every authenticated role can reprint without receiving sale mutation rights", () => {
-  assert.match(salesRoutes, /authenticatedRoles = \["admin", "manager", "inventory_manager", "cashier_supervisor", "staff"\]/);
+test("whoever opens a sales screen can reprint without receiving sale mutation rights", () => {
+  assert.match(salesRoutes, /requireSalesScreen = requirePageAccess\("\/", "\/sales"\)/);
   assert.match(salesHistoryPage, /const canReprintSale = \(sale: Sale\) => Boolean\(currentUser\)/);
   assert.match(salesHistoryPage, /sale\.saleEditApproval\?\.status !== "pending"/);
   assert.match(salesHistoryPage, /canReprintSale\(sale\) &&[\s\S]*?generateReceiptPDF/);

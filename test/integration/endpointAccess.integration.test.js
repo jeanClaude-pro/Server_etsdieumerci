@@ -1,0 +1,180 @@
+// Every address of the server, called without a session, with a false one and
+// with each role. The routes are read from the application itself: a new one is
+// refused by this test until its access has been decided in ACCESS below.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const jwt = require("jsonwebtoken");
+const Sale = require("../../models/Sale");
+const ShopSettings = require("../../models/ShopSettings");
+const User = require("../../models/User");
+const generateToken = require("../../utils/generateToken");
+const { ROUTERS, startIntegrationApp } = require("../helpers/integrationApp");
+
+const ROLES = ["admin", "manager", "cashier_supervisor", "inventory_manager", "staff"];
+const ADMIN = ["admin"];
+const SHOP = ["admin", "manager", "cashier_supervisor", "inventory_manager"];
+const CASH = ["admin", "cashier_supervisor"];
+const EXIT = ["admin", "inventory_manager"];
+const RATE = ["admin", "manager"];
+const SIGNED_IN = ROLES;
+const PUBLIC = "public";
+
+const ACCESS = {
+  "GET /live": SIGNED_IN,
+  "POST /auth/register": PUBLIC, // always refused: accounts are created by an administrator
+  "POST /auth/login": PUBLIC,
+  "GET /auth/session": SIGNED_IN, "POST /auth/logout": SIGNED_IN, "POST /auth/logout-all": SIGNED_IN, "POST /auth/verify-password": SIGNED_IN,
+  "GET /auth/account": ADMIN, "POST /auth/change-password": ADMIN,
+
+  "GET /users/me": SIGNED_IN, "GET /users": ADMIN, "POST /users": ADMIN,
+  "PUT /users/:userId/username": SIGNED_IN, "PUT /users/:userId/profile": SIGNED_IN, // their own, through an approval (tested below)
+  "PUT /users/:userId/phone": ADMIN, "PUT /users/:userId/details": ADMIN, "PUT /users/:userId/password": ADMIN, "PUT /users/:userId/role": ADMIN,
+  "PUT /users/:userId/status": ADMIN, "DELETE /users/:userId": ADMIN, "PUT /users/:userId/permissions": ADMIN, "PUT /users/:userId/actions": ADMIN,
+  "POST /users/:userId/revoke-sessions": ADMIN,
+
+  "GET /products": SHOP, "GET /products/:id": SHOP, "GET /products/:id/stock-card": ADMIN, "POST /products": ADMIN,
+  "POST /products/:id/stock-movements": ADMIN, "PUT /products/:id": ADMIN, "DELETE /products/:id": ADMIN,
+  "GET /categories": SIGNED_IN, "POST /categories": ADMIN,
+  "GET /customers": ADMIN, "GET /customers/:id": ADMIN, "GET /customers/phone/:phone": SHOP, "POST /customers/:id/recalculate": ADMIN,
+  "PUT /customers/:id": ADMIN, "GET /customers/stats/top": ADMIN,
+
+  "GET /sales": SHOP, "GET /sales/scan-stats": SHOP, "GET /sales/stats/daily": SHOP, "POST /sales": SHOP, "GET /sales/expenses/all": SHOP,
+  "GET /sales/reservations/all": SHOP, "GET /sales/:id": SHOP, "PUT /sales/:id": SHOP, "PATCH /sales/:id/complete": SHOP, "PATCH /sales/:id/pending": SHOP,
+  "PATCH /sales/:id/void": ADMIN, "DELETE /sales/:id": ADMIN, "GET /sales/:id/receipt-token": SHOP,
+  "POST /sales/receipt/approve": CASH, "POST /sales/receipt/verify": EXIT, "POST /sales/receipt-control/admin-mark-complete": ADMIN,
+  "GET /sales/edit-approvals/pending": ADMIN, "POST /sales/edit-approvals/:id/decision": ADMIN,
+  "POST /print/receipt": SHOP, "POST /print/stub": SHOP,
+
+  "GET /entries": SHOP, "POST /entries": SHOP, "GET /entries/:id": SHOP, "GET /entries/:id/history": SHOP, "GET /entries/stats/daily": SHOP,
+  "GET /entries/stats/summary": SHOP, "GET /entries/category/:category": SHOP, "GET /entries/source/:source": SHOP, "GET /entries/payment/:method": SHOP,
+  "GET /entries/user/me": SHOP, "GET /entries/permissions/me": SHOP,
+  "PUT /entries/:id": ADMIN, "DELETE /entries/:id": ADMIN, "PATCH /entries/:id/restore": ADMIN,
+
+  "GET /expenses": SHOP, "POST /expenses": SHOP, "GET /expenses/:id": SHOP, "PUT /expenses/:id": SHOP, "DELETE /expenses/:id": SHOP,
+  "GET /expenses/:id/history": SHOP, "GET /expenses/stats/summary": SHOP, "GET /expenses/recipient/:phone": SHOP, "GET /expenses/status/:status": SHOP,
+  "GET /expenses/permissions/me": SHOP, "POST /expenses/:id/receipt": SHOP,
+  "POST /expenses/payout/scan": ["cashier_supervisor"], "POST /expenses/:id/receipt/reopen": ADMIN,
+  "PATCH /expenses/:id/validate": ADMIN, "PATCH /expenses/:id/reject": ADMIN, "DELETE /expenses/:id/admin": ADMIN,
+
+  "GET /exchange-rates/current": SIGNED_IN, "GET /exchange-rates/history": RATE, "POST /exchange-rates": RATE, "PUT /exchange-rates/:id": RATE,
+  "PATCH /exchange-rates/:id/deactivate": RATE,
+  "GET /analytics/summary": ADMIN, "GET /analytics/cash-position": ADMIN, "GET /analytics/timeseries": ADMIN,
+  "GET /approvals/pending": ADMIN, "GET /approvals/mine": SIGNED_IN, "POST /approvals/:id/decision": ADMIN,
+
+  "GET /cash-closings/today": CASH, "PUT /cash-closings/draft": CASH, "POST /cash-closings": CASH, "POST /cash-closings/:id/resubmit": CASH,
+  "POST /cash-closings/:id/correction": CASH,
+  "GET /cash-closings": ADMIN, "GET /cash-closings/supervisors": ADMIN, "GET /cash-closings/counted": ADMIN, "GET /cash-closings/:id": ADMIN,
+  "POST /cash-closings/:id/validate": ADMIN, "POST /cash-closings/:id/reject": ADMIN, "POST /cash-closings/:id/reconcile": ADMIN,
+  "POST /cash-closings/:id/carry-forward": ADMIN, "POST /cash-closings/:id/withdraw": ADMIN, "POST /cash-closings/:id/adjust-opening": ADMIN,
+
+  "GET /creditors/selector": SHOP, "GET /creditors": ADMIN, "POST /creditors": ADMIN, "PUT /creditors/:id": ADMIN, "PATCH /creditors/:id/archive": ADMIN,
+  "POST /creditors/:id/loans": ADMIN, "GET /creditors/:id/history": ADMIN,
+  "GET /dashboard/summary": ADMIN, "GET /dashboard/stock-alerts": ADMIN,
+
+  "GET /notifications": ADMIN, "GET /notifications/unread-count": ADMIN, "PATCH /notifications/read-all": ADMIN, "DELETE /notifications/read": ADMIN,
+  "GET /notifications/preferences": ADMIN, "PATCH /notifications/preferences": ADMIN, "GET /notifications/push/public-key": ADMIN,
+  "POST /notifications/push/subscribe": ADMIN, "DELETE /notifications/push/subscribe": ADMIN, "GET /notifications/stream": ADMIN,
+  "GET /notifications/:id/target": ADMIN, "PATCH /notifications/:id/read": ADMIN, "PATCH /notifications/:id/unread": ADMIN, "DELETE /notifications/:id": ADMIN,
+
+  "GET /settings/receipt": SIGNED_IN, "PUT /settings/receipt": ADMIN,
+  "GET /audit": ADMIN, "PATCH /audit/:id/review": ADMIN, "ALL /audit": ADMIN, "ALL /audit/:id": ADMIN, // the journal cannot be written or deleted
+};
+
+let app;
+let endpoints;
+const people = {};
+let address = 0;
+
+test.before(async () => {
+  app = await startIntegrationApp("endpoint-access-it");
+  for (const role of ROLES) people[role] = await User.create({ username: role, email: `${role}@it.test`, password: "x", role });
+  endpoints = Object.entries(ROUTERS).flatMap(([name, file]) => require(`../../routes/${file}`).stack.filter((layer) => layer.route)
+    .flatMap(({ route }) => Object.keys(route.methods).flatMap((method) => [].concat(route.path)
+      .map((one) => `${method.replace("_", "").toUpperCase()} /${name}${one === "/" ? "" : one}`))));
+});
+test.after(async () => { await app?.stop(); });
+
+/** Only the status is read: one of the answers is a stream without an end. */
+async function call(endpoint, token, body = {}, id = "a".repeat(24)) {
+  const [verb, route] = endpoint.split(" ");
+  const method = verb === "ALL" ? "DELETE" : verb;
+  const controller = new AbortController();
+  address += 1; // each request from its own address: the limits have their own tests
+  const response = await fetch(`${app.base}${route.replace(/:(id|userId)/g, id).replace(/:\w+/g, "x")}`, {
+    method, signal: controller.signal, ...(method === "GET" ? {} : { body: JSON.stringify(body) }),
+    headers: { "Content-Type": "application/json", "X-Forwarded-For": `10.9.${address >> 8}.${address & 255}`, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+  });
+  controller.abort();
+  return response.status;
+}
+const sessionOf = async (role) => generateToken(await User.findById(people[role]._id));
+
+test("every endpoint has a decided access, and the server has no other", () => {
+  assert.deepEqual([...endpoints].sort(), Object.keys(ACCESS).sort());
+  const source = fs.readFileSync(path.join(__dirname, "../../index.js"), "utf8").replace(/require\(['"]\.\/routes\/print['"]\);/, "").replace("printRoutes)", 'require("./routes/print"))');
+  const mounted = [...source.matchAll(/app\.use\(['"]\/api\/([\w-]+)['"], require\("\.\/routes\/(\w+)"\)\)/g)].map(([, at, file]) => [at, file]);
+  assert.deepEqual(Object.fromEntries(mounted), ROUTERS, "the tested routers are those of index.js");
+  assert.equal(source.match(/require\("\.\/routes\//g).length, mounted.length, "no router is mounted another way");
+  assert.deepEqual([...source.matchAll(/app\.(get|post|put|patch|delete|all)\("([^"]+)"/g)].map((match) => match[2]), ["/api/health", "/"]);
+});
+
+test("without a valid session nothing answers", async () => {
+  const claims = { id: String(people.admin._id), jti: "forged-session", v: 0 };
+  const part = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const disabled = await User.create({ username: "parti", email: "parti@it.test", password: "x", role: "admin", isActive: false });
+  const tokens = {
+    none: undefined,
+    garbage: "not-a-token",
+    unsigned: `${part({ alg: "none", typ: "JWT" })}.${part({ ...claims, exp: Math.floor(Date.now() / 1000) + 3600 })}.`,
+    "signed with another key": jwt.sign(claims, "another-secret-0123456789-abcdefghijk", { expiresIn: "1h" }),
+    "disabled account": generateToken(disabled),
+  };
+  for (const endpoint of endpoints.filter((one) => ACCESS[one] !== PUBLIC)) {
+    for (const [name, token] of Object.entries(tokens)) assert.equal(await call(endpoint, token), 401, `${endpoint} — ${name}`);
+  }
+  assert.equal(await call("POST /auth/register"), 403);
+});
+
+test("each role reaches its own endpoints and is refused by all the others", async () => {
+  for (const endpoint of endpoints.filter((one) => ACCESS[one] !== PUBLIC)) {
+    for (const role of ROLES) {
+      const status = await call(endpoint, await sessionOf(role));
+      if (ACCESS[endpoint].includes(role)) assert.ok(![401, 403].includes(status), `${endpoint} should answer ${role}, not ${status}`);
+      else assert.equal(status, 403, `${endpoint} must refuse ${role}`);
+      assert.ok(status < 500 || status === 503, `${endpoint} fails for ${role}: ${status}`);
+    }
+  }
+});
+
+test("nobody but an administrator asks to change somebody else's account", async () => {
+  const other = String(people.manager._id);
+  for (const role of ROLES.filter((one) => !["admin", "manager"].includes(one))) {
+    const token = await sessionOf(role);
+    assert.equal(await call("PUT /users/:userId/username", token, { username: "pris" }, other), 403, role);
+    assert.equal(await call("PUT /users/:userId/profile", token, { email: "pris@it.test" }, other), 403, role);
+  }
+  assert.equal((await User.findById(other)).username, "manager");
+});
+
+test("the code of a receipt needs a sales screen or the right to reprint", async () => {
+  const sale = await Sale.create({
+    saleId: "S1", saleNumber: "SN1", customer: { name: "Client" }, isWalkIn: true, salesPerson: "x", paymentMethod: "cash", total: 5, subtotal: 5,
+    items: [{ name: "Sac", quantity: 1, price: 5, total: 5 }], receiptVerification: { tokenCiphertext: require("../../utils/receiptTokenCrypto").encryptReceiptToken(`EDM1:${"A".repeat(43)}`) },
+  });
+  const read = async () => call("GET /sales/:id/receipt-token", await sessionOf("staff"), {}, String(sale._id));
+  assert.equal(await read(), 403);
+  await User.updateOne({ _id: people.staff._id }, { $set: { actionPermissions: ["reprint_receipts"] } });
+  assert.equal(await read(), 200);
+  await User.updateOne({ _id: people.staff._id }, { $set: { actionPermissions: [], permissions: ["/sales"] } });
+  assert.equal(await read(), 200);
+  await User.updateOne({ _id: people.staff._id }, { $set: { permissions: [] } });
+});
+
+test("the receipt settings accept short texts only", async () => {
+  const token = await sessionOf("admin");
+  await call("PUT /settings/receipt", token, { shopName: "ETS. DIEU MERCI" });
+  for (const shopName of [{ a: 1 }, ["x"], 5, null, "x".repeat(301)]) assert.equal(await call("PUT /settings/receipt", token, { shopName }), 400, JSON.stringify(shopName).slice(0, 20));
+  assert.equal((await ShopSettings.findOne()).shopName, "ETS. DIEU MERCI");
+});
