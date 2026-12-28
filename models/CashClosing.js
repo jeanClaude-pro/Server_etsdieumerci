@@ -43,6 +43,8 @@ const cashClosingSchema = new mongoose.Schema(
     // …and its content by currency.
     expectedNativeUSD: { type: Number, default: null },
     expectedNativeFC: { type: Number, default: null },
+    // Counted cash − net cash. Read through utils/closingResult.js: the values
+    // stored before calculationVersion 2 compared the count with the drawer.
     discrepancyUSD: { type: Number, default: null },
     discrepancyFC: { type: Number, default: null },
     nativeDiscrepancyUSD: { type: Number, default: null },

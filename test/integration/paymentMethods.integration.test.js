@@ -79,7 +79,7 @@ test("every supported method is stored under one name, and only cash is expected
   assert.doesNotMatch(JSON.stringify(closing), /expected|discrepancy|theoretical|gap/i, "the supervisor learns nothing");
   for (const who of [cashier, manager]) assert.equal((await counted(who)).status, 403);
   const [day] = ok(await counted(admin)).data.days;
-  assert.deepEqual([day.netCashUSD, day.otherMethodsUSD, day.expectedUSD, day.countedUSD, day.gapUSD], [840, -700, 140, 150, 10], "a surplus of 10");
+  assert.deepEqual([day.netCashUSD, day.otherMethodsUSD, day.expectedUSD, day.countedUSD, day.gapUSD, day.unexplainedUSD], [840, -700, 140, 150, -690, 10], "10 more than the drawer should hold");
 });
 
 test("an unsupported method is refused everywhere and nothing is stored", async () => {

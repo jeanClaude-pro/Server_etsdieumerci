@@ -1,16 +1,18 @@
-// Tells the open pages that sales, entries, expenses or cash closings changed —
+// Tells the open pages that sales, entries, expenses, cash closings or stock transfers changed —
 // a receipt scanned, an expense paid, the cash counted. Counts after the response: it
 // never delays or fails the request it follows.
 const LiveCounter = require("../models/LiveCounter");
 
-const AREAS = ["sales", "entries", "expenses", "closings"];
-const PATHS = { "cash-closings": "closings" };
+const AREAS = ["sales", "entries", "expenses", "closings", "transfers"];
+const PATHS = { "cash-closings": "closings", "stock-transfers": "transfers" };
+// What an approved modification may change: never a transfer, which has its own decision.
+const APPROVABLE = AREAS.filter((area) => area !== "transfers");
 
 function areasOf(originalUrl) {
   const path = String(originalUrl).split("?")[0].split("/")[2];
   const area = PATHS[path] || path;
   // An approved request may change any of them.
-  return area === "approvals" ? AREAS : AREAS.includes(area) ? [area] : [];
+  return area === "approvals" ? APPROVABLE : AREAS.includes(area) ? [area] : [];
 }
 
 function liveChanges(req, res, next) {

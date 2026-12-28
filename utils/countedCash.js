@@ -3,12 +3,15 @@
 // changes nothing: every amount was computed and frozen by the server when the
 // supervisor sent the count (utils/cashClosing.js).
 //
+//   closing (gap) = cash counted − net cash (utils/closingResult.js)
+//
 // The net cash is not the content of the drawer: it covers all payment
 // methods and ignores the money already there in the morning. The steps below
-// lead from one to the other, to the cent:
-//   net cash + opening − other payment methods ± payments confirmed another
-//   day ± exchange rate = cash expected; cash counted − cash expected = gap.
+// say where the gap comes from, to the cent:
+//   gap = opening − other payment methods ± payments confirmed another day
+//         ± exchange rate + what nothing recorded explains (unexplained).
 const CashClosing = require("../models/CashClosing");
+const { withClosingResult } = require("./closingResult");
 const { round2 } = require("./profitPipeline");
 const { businessDateStart } = require("./queryHelpers");
 
@@ -42,9 +45,9 @@ function dayView(closing) {
     countedUSD: closing.normalizedPhysicalCashUSD || 0,
     // Francs only in the closings made before the count in dollars only.
     counted: { usd: closing.physicalCashUSD, fc: closing.physicalCashFC },
-    // Counted − net cash, above or below: the steps explain it, except the gap.
-    versusNetUSD: round2((closing.normalizedPhysicalCashUSD || 0) - netCashUSD) + 0,
+    // The closing: counted − net cash. The steps explain it, except `unexplained`.
     gapUSD: closing.discrepancyUSD || 0,
+    unexplainedUSD: round2((closing.normalizedPhysicalCashUSD || 0) - expectedUSD) + 0,
     // Sold for cash, payment not confirmed: if the money is there, it is extra.
     awaitingPayment: { count: parts.awaitingPayment?.count || 0, usd: usd("awaitingPayment") },
     toHandOver: { count: parts.toHandOver?.count || 0, usd: usd("toHandOver") },
@@ -58,7 +61,7 @@ async function countedCash(from, to) {
   if (from > to) throw new Error("Start date must be before or equal to end date");
   // closingKey is the day itself for an official closing: drafts never match.
   const closings = await CashClosing.find({ closingKey: { $gte: from, $lte: to } }).sort({ businessDate: -1 }).lean();
-  const days = closings.map(dayView);
+  const days = closings.map((closing) => dayView(withClosingResult(closing)));
   // A rejected count is wrong by decision: shown, never added up.
   const counted = days.filter((day) => day.status !== "rejected");
   const sum = (pick) => round2(counted.reduce((total, day) => total + pick(day), 0)) + 0;
@@ -74,6 +77,7 @@ async function countedCash(from, to) {
       shortageUSD: sum((day) => Math.min(0, day.gapUSD)),
       surplusUSD: sum((day) => Math.max(0, day.gapUSD)),
       gapUSD: sum((day) => day.gapUSD),
+      unexplainedUSD: sum((day) => day.unexplainedUSD),
     },
     truncated: days.length > MAX_DAYS,
     days: days.slice(0, MAX_DAYS),

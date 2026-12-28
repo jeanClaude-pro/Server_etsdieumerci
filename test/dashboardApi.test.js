@@ -166,7 +166,7 @@ test("admin summary reconstructs the day from the ledger and never writes", asyn
     flows: {
       baseline: 0, entries: 20, newProducts: 0,
       piecesOut: 17, // 5 + 12; the 4 pieces sold then voided the same day never count
-      returns: 0, adjustmentsIn: 0, adjustmentsOut: 1, net: 2,
+      returns: 0, adjustmentsIn: 0, adjustmentsOut: 1, transfersOut: 0, net: 2,
     },
   });
   assert.deepEqual(body.health, {

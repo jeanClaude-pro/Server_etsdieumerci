@@ -390,6 +390,7 @@ test("fiche de stock and dashboard read the same ledger and change nothing", asy
     returns: 0,
     adjustmentsIn: 4,
     adjustmentsOut: 0,
+    transfersOut: 0,
     net: 16,
   });
   assert.equal(summary.opening + summary.flows.entries + summary.flows.returns - summary.flows.piecesOut +

@@ -22,7 +22,7 @@
 const CATEGORIES = Object.freeze(["sales", "finance", "debts", "inventory", "verification", "administration"]);
 const PRIORITIES = Object.freeze(["high", "normal", "low"]);
 const RESOURCE_TYPES = Object.freeze([
-  "sale", "saleEdit", "changeRequest", "expense", "entry", "cashClosing", "product", "creditor", "user", "exchangeRate", "settings",
+  "sale", "saleEdit", "changeRequest", "expense", "entry", "cashClosing", "product", "creditor", "user", "exchangeRate", "settings", "stockTransfer",
 ]);
 
 // These four events must NEVER notify anyone (push, in-app, history, counters,
@@ -65,6 +65,8 @@ const ROUTES = Object.freeze({
   user: (resourceId) => `/admin?user=${id(resourceId)}`,
   exchangeRate: () => "/rate",
   settings: () => "/admin",
+  // Opens over "Nouvelle vente" ("/" would redirect and lose the request).
+  stockTransfer: (resourceId) => `/new-sale?transfer=${id(resourceId)}`,
 });
 
 const SAFE_ROUTE = /^\/(?:[a-z0-9-]+(?:\/[a-z0-9-]+)*)?(?:\?[a-z]+=[a-f0-9]{24})?$/;
@@ -190,6 +192,12 @@ const EVENTS = {
   "inventory.stock_adjusted": {
     category: "inventory", priority: "normal", resource: "product", push: true, dedupe: "occurrence",
     params: ["productName", "actor"],
+  },
+  // The stock manager asks to send stock to another shop; nothing leaves the
+  // stock until an administrator approves.
+  "stock.transfer_requested": {
+    category: "inventory", priority: "high", resource: "stockTransfer", push: true, dedupe: "occurrence",
+    params: ["requestedBy", "shopName", "count"],
   },
   "inventory.product_deactivated": {
     category: "inventory", priority: "normal", resource: "product", push: true, dedupe: "occurrence",

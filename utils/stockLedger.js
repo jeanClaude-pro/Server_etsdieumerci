@@ -9,7 +9,7 @@ const { enqueueNotification } = require("./notifications/service");
 // fiche de stock.
 //
 //   closing = opening + baseline + entries + returns − piecesOut
-//             + adjustmentsIn − adjustmentsOut
+//             + adjustmentsIn − adjustmentsOut − transfersOut
 //
 // Sale-linked movements are netted per (sale, product) inside the period, so
 // a sale that is voided or deleted within the same period moves no pieces at
@@ -20,6 +20,8 @@ const { enqueueNotification } = require("./notifications/service");
 const SALE_MOVEMENT_TYPES = ["sale", "sale_edit", "sale_void", "sale_delete"];
 const ENTRY_MOVEMENT_TYPES = ["initial", "restock"];
 const ADJUSTMENT_MOVEMENT_TYPES = ["adjustment", "product_delete"];
+// Pieces sent to another shop: neither sold nor lost.
+const TRANSFER_MOVEMENT_TYPE = "transfer_out";
 
 const BASELINE_REASON = "Solde de reprise : stock existant au début du suivi";
 const SERIES_DAY_LIMIT = 62;
@@ -260,6 +262,7 @@ function periodFlowStages() {
         adjustmentsOut: {
           $sum: { $cond: [{ $in: ["$type", ADJUSTMENT_MOVEMENT_TYPES] }, negativePart("$net"), 0] },
         },
+        transfersOut: { $sum: { $cond: [{ $eq: ["$type", TRANSFER_MOVEMENT_TYPE] }, negativePart("$net"), 0] } },
         net: { $sum: "$net" },
       },
     },
@@ -314,6 +317,7 @@ function soldProductFlowStages() {
         adjustmentsOut: {
           $sum: { $cond: [{ $in: ["$type", ADJUSTMENT_MOVEMENT_TYPES] }, negativePart("$net"), 0] },
         },
+        transfersOut: { $sum: { $cond: [{ $eq: ["$type", TRANSFER_MOVEMENT_TYPE] }, negativePart("$net"), 0] } },
         net: { $sum: "$net" },
       },
     },
@@ -345,6 +349,7 @@ const EMPTY_FLOWS = Object.freeze({
   returns: 0,
   adjustmentsIn: 0,
   adjustmentsOut: 0,
+  transfersOut: 0,
   net: 0,
 });
 

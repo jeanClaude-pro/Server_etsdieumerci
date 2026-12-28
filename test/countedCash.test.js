@@ -53,12 +53,12 @@ async function start(t, role) {
   return { get, filters };
 }
 
-test("the steps lead from the net cash to the expected cash, then to the gap", async (t) => {
+test("the closing is counted − net cash, and the steps say where it comes from", async (t) => {
   const { get } = await start(t, "admin");
   const { status, body } = await get("from=2026-12-24&to=2026-12-24");
   assert.equal(status, 200);
   const [day] = body.data.days;
-  assert.deepEqual([day.netCashUSD, day.openingUSD, day.otherMethodsUSD, day.timingUSD, day.expectedUSD, day.countedUSD, day.gapUSD], [500, 100, -90, -30.1, 479.9, 459.9, -20]);
+  assert.deepEqual([day.netCashUSD, day.openingUSD, day.otherMethodsUSD, day.timingUSD, day.expectedUSD, day.countedUSD, day.gapUSD, day.unexplainedUSD], [500, 100, -90, -30.1, 479.9, 459.9, -40.1, -20]);
   assert.equal(day.outcome, "shortage");
   for (const item of rows.slice(0, 3)) {
     const { data } = (await get(`from=${item.businessDate}&to=${item.businessDate}`)).body;
@@ -68,28 +68,28 @@ test("the steps lead from the net cash to the expected cash, then to the gap", a
   }
 });
 
-test("cash above the net cash: explained by the opening, extra for real, or both; a negative net cash too", async (t) => {
+test("cash above the net cash: always the closing itself; the opening explains it, or not", async (t) => {
   const cases = [
-    [{ net: 500, opening: 100, counted: 600 }, 100, 0, "balanced"],
+    [{ net: 500, opening: 100, counted: 600 }, 100, 0, "surplus"],
     [{ net: 500, counted: 540 }, 40, 40, "surplus"],
     [{ net: 500, opening: 100, counted: 640.55 }, 140.55, 40.55, "surplus"],
-    [{ net: 500, opening: 100, counted: 520 }, 20, -80, "shortage"], // above the net cash, and yet money is missing
+    [{ net: 500, opening: 100, counted: 520 }, 20, -80, "surplus"], // above the net cash, and yet 80 is unexplained
     [{ net: -80, opening: 200, counted: 125 }, 205, 5, "surplus"],
   ];
   const { get } = await start(t, "admin");
-  for (const [input, versusNet, gap, outcome] of cases) {
+  for (const [input, gap, unexplained, outcome] of cases) {
     rows.push(closing("2026-11-02", input));
     const [day] = (await get("from=2026-11-02&to=2026-11-02")).body.data.days;
     rows.pop();
-    assert.deepEqual([day.versusNetUSD, day.gapUSD, day.outcome], [versusNet, gap, outcome]);
-    assert.ok(Math.abs(day.versusNetUSD - day.gapUSD - (day.openingUSD + day.otherMethodsUSD + day.timingUSD + day.rateUSD)) < 0.005);
+    assert.deepEqual([day.gapUSD, day.unexplainedUSD, day.outcome], [gap, unexplained, outcome]);
+    assert.ok(Math.abs(day.gapUSD - day.unexplainedUSD - (day.openingUSD + day.otherMethodsUSD + day.timingUSD + day.rateUSD)) < 0.005);
   }
 });
 
 test("a period adds shortages and surpluses apart; a rejected count is shown and never added", async (t) => {
   const { get } = await start(t, "admin");
   const { totals, days } = (await get("from=2026-12-01&to=2026-12-31")).body.data;
-  assert.deepEqual(totals, { days: 3, balancedDays: 1, rejectedDays: 1, reviewDays: 1, netCashUSD: 1000, shortageUSD: -20, surplusUSD: 5.5, gapUSD: -14.5 });
+  assert.deepEqual(totals, { days: 3, balancedDays: 1, rejectedDays: 1, reviewDays: 1, netCashUSD: 1000, shortageUSD: -40.1, surplusUSD: 5.5, gapUSD: -34.6, unexplainedUSD: -14.5 });
   assert.equal(days.length, 4);
 });
 

@@ -38,7 +38,7 @@ function summarize(movements, { start, end, currentStock, now = new Date("2026-1
 
 function assertBalanced({ opening, closing, flows }) {
   const rebuilt = opening + flows.baseline + flows.entries + flows.returns - flows.piecesOut +
-    flows.adjustmentsIn - flows.adjustmentsOut;
+    flows.adjustmentsIn - flows.adjustmentsOut - flows.transfersOut;
   assert.equal(Math.round(rebuilt * 1e6) / 1e6, closing, "closing = opening + in − out ± adjustments");
 }
 

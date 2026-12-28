@@ -69,6 +69,10 @@ const ACCESS = {
   "POST /cash-closings/:id/validate": ADMIN, "POST /cash-closings/:id/reject": ADMIN, "POST /cash-closings/:id/reconcile": ADMIN,
   "POST /cash-closings/:id/carry-forward": ADMIN, "POST /cash-closings/:id/withdraw": ADMIN, "POST /cash-closings/:id/adjust-opening": ADMIN,
 
+  "GET /stock-transfers": EXIT, "GET /stock-transfers/shops": EXIT, "POST /stock-transfers/shops": ADMIN, "PUT /stock-transfers/shops/:id": ADMIN,
+  "GET /stock-transfers/products": ["inventory_manager"], "POST /stock-transfers": ["inventory_manager"], "POST /stock-transfers/:id/cancel": ["inventory_manager"],
+  "POST /stock-transfers/:id/decision": ADMIN,
+
   "GET /creditors/selector": SHOP, "GET /creditors": ADMIN, "POST /creditors": ADMIN, "PUT /creditors/:id": ADMIN, "PATCH /creditors/:id/archive": ADMIN,
   "POST /creditors/:id/loans": ADMIN, "GET /creditors/:id/history": ADMIN,
   "GET /dashboard/summary": ADMIN, "GET /dashboard/stock-alerts": ADMIN,

@@ -23,6 +23,8 @@ const STOCK_MOVEMENT_TYPES = [
   "sale_delete",
   // Manual correction (inventory count, loss, breakage…), either sign.
   "adjustment",
+  // Sent to another shop (approved StockTransfer).
+  "transfer_out",
   // Remaining stock written off when a product is deleted.
   "product_delete",
 ];

@@ -22,7 +22,8 @@ const { RECEIPT_SCANNER_CUTOFF } = require("./scanStats");
 const { businessDateOf, businessDateStart } = require("./queryHelpers");
 const { CARRY_FORWARD, EXTERNAL_ENTRY_MATCH } = require("./entryClassification");
 
-const CALCULATION_VERSION = 1;
+// 2: the closing is the counted cash − the net cash (utils/closingResult.js).
+const CALCULATION_VERSION = 2;
 const ZERO = Object.freeze({ count: 0, usd: 0, nativeUSD: 0, nativeFC: 0 });
 
 const IS_CASH = { $eq: [{ $ifNull: ["$paymentMethod", "cash"] }, "cash"] };

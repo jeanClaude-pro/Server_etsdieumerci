@@ -13,6 +13,7 @@ const { runTransaction } = require("./transaction");
 const { enqueueNotification } = require("./notifications/service");
 const { CALCULATION_VERSION, computeCashFigures } = require("./cashFlow");
 const { CARRY_FORWARD } = require("./entryClassification");
+const { closingResult, outcomeOf, withClosingResult } = require("./closingResult");
 const { round2 } = require("./profitPipeline");
 const { addBusinessDays, businessDateEnd, businessDateStart, currentBusinessDate, nextBusinessDate } = require("./queryHelpers");
 
@@ -75,7 +76,6 @@ function parseReason(value, code = "REASON_REQUIRED") {
 
 const inUSD = (usd, fc, rate) => round2(usd + fc / rate);
 const inFC = (usd, fc, rate) => Math.round(usd * rate + fc);
-const outcomeOf = (discrepancy) => (discrepancy < 0 ? "shortage" : discrepancy > 0 ? "surplus" : "balanced");
 
 const dayRange = (businessDate) => ({ $gte: businessDateStart(businessDate), $lte: businessDateEnd(businessDate) });
 
@@ -99,25 +99,13 @@ async function currentRate(session) {
   return { rate: rate.rate, rateId: rate._id, effectiveFrom: rate.effectiveFrom || null };
 }
 
-/** Declared cash against the expected drawer; all values at one rate. */
+/** Counted cash against the net cash (utils/closingResult.js), at one rate. */
 function compare(declared, expected, rate) {
   const declaredUSD = inUSD(declared.physicalCashUSD, declared.physicalCashFC, rate);
-  const declaredFC = inFC(declared.physicalCashUSD, declared.physicalCashFC, rate);
-  // From the unrounded difference, so rounding can neither create nor hide a cent.
-  const usdGap = declared.physicalCashUSD - expected.expectedNativeUSD;
-  const fcGap = declared.physicalCashFC - expected.expectedNativeFC;
-  const discrepancyUSD = round2(usdGap + fcGap / rate) + 0;
-  // Counted in dollars only: the gap has one currency. By currency, it would
-  // show missing francs and extra dollars that do not exist.
-  const inDollars = !declared.physicalCashFC;
   return {
     normalizedPhysicalCashUSD: declaredUSD,
-    normalizedPhysicalCashFC: declaredFC,
-    discrepancyUSD,
-    discrepancyFC: Math.round(usdGap * rate + fcGap) + 0,
-    nativeDiscrepancyUSD: inDollars ? discrepancyUSD : round2(usdGap) + 0,
-    nativeDiscrepancyFC: inDollars ? 0 : Math.round(fcGap) + 0,
-    outcome: outcomeOf(discrepancyUSD),
+    normalizedPhysicalCashFC: inFC(declared.physicalCashUSD, declared.physicalCashFC, rate),
+    ...closingResult(declaredUSD, expected.theoreticalNetCashUSD, rate),
   };
 }
 
@@ -196,7 +184,7 @@ function objectId(value) {
 async function load(id, session = null) {
   const closing = await CashClosing.findOne({ _id: objectId(id), status: { $ne: "draft" } }).session(session).lean();
   if (!closing) throw new ClosingError(404, "NOT_FOUND", "Clôture de caisse introuvable");
-  return closing;
+  return withClosingResult(closing);
 }
 
 /** Writes only if the closing is still exactly the one that was read. */
@@ -213,7 +201,7 @@ async function change(closing, set, session) {
     { returnDocument: "after", runValidators: true, session }
   ).lean();
   if (!updated) throw new ClosingError(409, "CHANGED_ELSEWHERE", "La clôture vient d'être modifiée; actualisez puis réessayez");
-  return updated;
+  return withClosingResult(updated);
 }
 
 const correctionKey = (id) => `cashClosing:${id}`;

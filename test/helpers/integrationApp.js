@@ -14,7 +14,7 @@ const ROUTERS = {
   live: "live", auth: "auth", users: "users", products: "products", sales: "sales", customers: "customers", categories: "categories",
   print: "print", entries: "entries", expenses: "expenses", "exchange-rates": "exchangeRates", analytics: "analytics",
   approvals: "approvals", "cash-closings": "cashClosings", creditors: "creditors", dashboard: "dashboard",
-  notifications: "notifications", settings: "settings", audit: "audit",
+  notifications: "notifications", settings: "settings", audit: "audit", "stock-transfers": "stockTransfers",
 };
 
 async function startIntegrationApp(dbName) {
@@ -29,7 +29,7 @@ async function startIntegrationApp(dbName) {
   app.use("/api", require("../../middleware/auditTrail"));
   app.use(require("../../middleware/security").preventNoSqlInjection);
   app.use(["/api/sales", "/api/entries", "/api/expenses", "/api/approvals"], require("../../middleware/cashClosingWatch"));
-  app.use(["/api/sales", "/api/entries", "/api/expenses", "/api/cash-closings", "/api/approvals"], require("../../middleware/liveChanges"));
+  app.use(["/api/sales", "/api/entries", "/api/expenses", "/api/cash-closings", "/api/approvals", "/api/stock-transfers"], require("../../middleware/liveChanges"));
   for (const [path, file] of Object.entries(ROUTERS)) app.use(`/api/${path}`, require(`../../routes/${file}`));
   await Promise.all(Object.values(mongoose.models).map((Model) => Model.init()));
 

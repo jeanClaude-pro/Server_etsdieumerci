@@ -91,6 +91,12 @@ test/                    node:test suites (no database needed)
   - `timeseries` returns zero-filled day / week / month buckets for the trend chart.
 - **Stock** — every change is a `StockMovement`; the dashboard tells, per sold item, the opening stock of the
   period, what came in, what was sold and what remains.
+- **Stock transfers** (`utils/stockTransfers.js`, `/api/stock-transfers`) — the stock manager (`inventory_manager`) asks for
+  available articles to be sent to a shop defined by an administrator (`Shop`). Asking changes no stock; quantities already asked
+  for are no longer offered. An administrator confirms or refuses: the confirmation takes every article out in one transaction
+  (`transfer_out` movements) or, if one is short, none, and the request waits. Nothing is written in the other shop's own system.
+- **Role change** — `PUT /api/users/:id/role` ends the user's sessions and removes the pages and actions granted one by one,
+  which would otherwise replace those of the new role.
 
 - **Printing** — the server never prints. Every document is printed by the browser, through the printer driver of the
   cashier's computer (see the client README). `GET /api/sales/:id/receipt-token` authorizes each reprint (session,
@@ -117,7 +123,7 @@ Entries cannot be edited or deleted through the API (`PUT` / `DELETE` → `405`)
 |---|---|
 | Auth | `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/verify-password` |
 | Sales | `GET/POST /api/sales`, `PUT /api/sales/:id`, `PATCH /api/sales/:id/void`, receipt scan / verify, edit approvals |
-| Products & stock | `/api/products`, `/api/categories`, `/api/dashboard/summary` |
+| Products & stock | `/api/products`, `/api/categories`, `/api/dashboard/summary`, `/api/stock-transfers` |
 | Cash | `/api/entries`, `/api/expenses`, `/api/creditors`, `/api/exchange-rates` |
 | Reports | `/api/analytics/summary`, `/api/analytics/timeseries` |
 | Admin | `/api/users`, `/api/settings/receipt`, `/api/audit` |
@@ -203,7 +209,8 @@ Rules in `utils/cashClosing.js`, figures in `utils/cashFlow.js`, routes under `/
 - Net cash (unchanged) = valid sales + entries − validated expenses, all payment methods.
 - Expected physical cash = opening cash + cash sales whose payment is confirmed + cash entries − validated cash expenses, by currency.
 - The cash is declared in **dollars only**: `physicalCashFC` is refused (`USD_ONLY`) unless absent or 0. Sales, entries and expenses in francs are converted at the closing's rate. Closings declared earlier with francs keep them, and carry them forward.
-- Discrepancy = declared − expected, both at the closing's exchange rate. Rate effects are reported apart.
+- **Closing = counted physical cash − net cash** (`utils/closingResult.js`), the net cash being the one of the reports for that day. It is worked out from the frozen amounts on every read, so closings recorded under the former rule (counted − expected drawer) follow it too, without any record being rewritten.
+- The expected physical cash only explains the closing: opening cash, other payment methods, payments confirmed another day, rate effect, and what stays unexplained (`GET /counted`).
 - Carry-forward creates one `Entry` (two for an earlier closing with francs) with `classification: "CASH_CARRY_FORWARD"`, dated at the start of the next business day, or of the day given as `destinationDate` (up to 31 days ahead) (`carryForward.postedAt` is the real time). Every total of entries must filter with `EXTERNAL_ENTRY_MATCH`.
 - `POST /:id/withdraw` marks the validated cash as taken: no entry, no expense, no change of any total; the next day opens at zero. It can still be put back with a carry-forward.
 - `cash_closing_events` is the permanent history. It has no retention setting.

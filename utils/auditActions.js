@@ -32,6 +32,11 @@ const CATALOGUE = [
   ["DELETE", "/api/products/:id", "product.delete", "stock"],
   ["POST", "/api/products/:id/stock-movements", "stock.movement", "stock"],
   ["POST", "/api/categories", "category.create", "stock"],
+  ["POST", "/api/stock-transfers", "transfer.request", "stock"],
+  ["POST", "/api/stock-transfers/:id/decision", "transfer.decision", "stock"],
+  ["POST", "/api/stock-transfers/:id/cancel", "transfer.cancel", "stock"],
+  ["POST", "/api/stock-transfers/shops", "shop.create", "stock"],
+  ["PUT", "/api/stock-transfers/shops/:id", "shop.update", "stock"],
 
   ["POST", "/api/entries", "entry.create", "cash"],
   ["PUT", "/api/entries/:id", "entry.update", "cash"],

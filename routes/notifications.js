@@ -20,6 +20,7 @@ const Expense = require("../models/Expense");
 const Entry = require("../models/Entry");
 const CashClosing = require("../models/CashClosing");
 const Product = require("../models/Product");
+const StockTransfer = require("../models/StockTransfer");
 const Creditor = require("../models/Creditor");
 const { notificationConfig } = require("../utils/notifications/config");
 const hub = require("../utils/notifications/hub");
@@ -338,6 +339,9 @@ router.get("/:id/target", readLimiter, async (req, res) => {
         break;
       case "product":
         exists = Boolean(resourceId && await Product.exists({ _id: resourceId }));
+        break;
+      case "stockTransfer":
+        exists = Boolean(resourceId && await StockTransfer.exists({ _id: resourceId }));
         break;
       case "creditor":
         exists = Boolean(resourceId && await Creditor.exists({ _id: resourceId }));

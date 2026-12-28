@@ -159,7 +159,7 @@ const MONGO_URI = getMongoUri();
 
 // ====== Use Routes ======
 app.use(["/api/sales", "/api/entries", "/api/expenses", "/api/approvals"], require("./middleware/cashClosingWatch"));
-app.use(["/api/sales", "/api/entries", "/api/expenses", "/api/cash-closings", "/api/approvals"], require("./middleware/liveChanges"));
+app.use(["/api/sales", "/api/entries", "/api/expenses", "/api/cash-closings", "/api/approvals", "/api/stock-transfers"], require("./middleware/liveChanges"));
 app.use("/api/live", require("./routes/live"));
 app.use("/api/products", require("./routes/products"));
 app.use("/api/sales", require("./routes/sales"));
@@ -179,6 +179,7 @@ app.use("/api/dashboard", require("./routes/dashboard"));
 app.use("/api/audit", require("./routes/audit"));
 app.use("/api/notifications", require("./routes/notifications"));
 app.use("/api/approvals", require("./routes/approvals"));
+app.use("/api/stock-transfers", require("./routes/stockTransfers"));
 // Health check (says nothing about the software behind it).
 app.get("/", (_req, res) => {
   res.type("text/plain").send("OK");

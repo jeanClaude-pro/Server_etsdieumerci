@@ -2,6 +2,7 @@
 // administrator declares the counted cash; administrators compare, review and
 // carry it forward. The rules are in utils/cashClosing.js.
 const express = require("express");
+const mongoose = require("mongoose");
 const authMiddleware = require("../middleware/auth");
 const { requireRole, validateObjectIdParam } = require("../middleware/security");
 const { requireAdmin, requirePageAccess } = require("../utils/accessPolicy");
@@ -13,6 +14,7 @@ const Entry = require("../models/Entry");
 const ExchangeRate = require("../models/ExchangeRate");
 const Expense = require("../models/Expense");
 const service = require("../utils/cashClosing");
+const { OUTCOME_FILTERS, RESULT_EXPRESSION, withClosingResult } = require("../utils/closingResult");
 const { countedCash } = require("../utils/countedCash");
 
 const router = express.Router();
@@ -147,14 +149,14 @@ router.post("/:id/correction", ...requireAdminApproval("closing.correction", cor
 // ------------------------------------------------------- administrator
 
 const LIST_FIELDS = "businessDate status declaredBy declaredByName physicalCashUSD physicalCashFC normalizedPhysicalCashUSD " +
-  "normalizedPhysicalCashFC expectedPhysicalCashUSD expectedPhysicalCashFC discrepancyUSD discrepancyFC nativeDiscrepancyUSD " +
+  "normalizedPhysicalCashFC theoreticalNetCashUSD expectedPhysicalCashUSD expectedPhysicalCashFC discrepancyUSD discrepancyFC nativeDiscrepancyUSD " +
   "nativeDiscrepancyFC currencySplitReliable outcome reviewRequired revision submittedAt validatedAt carryForwardStatus " +
   "carryForwardBusinessDate withdrawnAt exchangeRateSnapshot.rate";
 const SORTS = {
   date_desc: { businessDate: -1, _id: -1 },
   date_asc: { businessDate: 1, _id: 1 },
-  discrepancy_asc: { discrepancyUSD: 1, _id: -1 },
-  discrepancy_desc: { discrepancyUSD: -1, _id: -1 },
+  discrepancy_asc: { _result: 1, _id: -1 },
+  discrepancy_desc: { _result: -1, _id: -1 },
 };
 
 router.get("/", requireAdmin, handle(async (req, res) => {
@@ -169,7 +171,7 @@ router.get("/", requireAdmin, handle(async (req, res) => {
   }
   if (supervisor) {
     if (!/^[a-f0-9]{24}$/i.test(String(supervisor))) bad("Filtre superviseur invalide");
-    filter.declaredBy = supervisor;
+    filter.declaredBy = new mongoose.Types.ObjectId(String(supervisor));
   }
   if (status) {
     if (!["submitted", "validated", "rejected"].includes(status)) bad("Filtre de statut invalide");
@@ -177,7 +179,7 @@ router.get("/", requireAdmin, handle(async (req, res) => {
   }
   if (outcome) {
     if (!CashClosing.OUTCOMES.includes(outcome)) bad("Filtre d'écart invalide");
-    filter.outcome = outcome;
+    filter.$expr = OUTCOME_FILTERS[outcome];
   }
   if (carryForward) {
     if (!CashClosing.CARRY_FORWARD_STATUSES.includes(carryForward)) bad("Filtre de report invalide");
@@ -187,10 +189,17 @@ router.get("/", requireAdmin, handle(async (req, res) => {
   if (sort && !Object.hasOwn(SORTS, sort)) bad("Tri invalide");
   const { page, limit, skip } = parsePagination(req.query, 15, 50);
   const [data, total] = await Promise.all([
-    CashClosing.find(filter).select(LIST_FIELDS).sort(SORTS[sort] || SORTS.date_desc).skip(skip).limit(limit).lean(),
+    CashClosing.aggregate([
+      { $match: filter },
+      { $set: { _result: RESULT_EXPRESSION } },
+      { $sort: SORTS[sort] || SORTS.date_desc },
+      { $skip: skip },
+      { $limit: limit },
+      { $project: Object.fromEntries(LIST_FIELDS.split(" ").map((field) => [field, 1])) },
+    ]),
     CashClosing.countDocuments(filter),
   ]);
-  res.json({ success: true, today: currentBusinessDate(), data, pagination: paginationMetadata(page, limit, total) });
+  res.json({ success: true, today: currentBusinessDate(), data: data.map(withClosingResult), pagination: paginationMetadata(page, limit, total) });
 }));
 
 router.get("/supervisors", requireAdmin, handle(async (_req, res) => {

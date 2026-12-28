@@ -39,6 +39,7 @@ const TITLES = {
   "debt.creditor_archived": { fr: "Créancier archivé", en: "Creditor archived" },
   "inventory.out_of_stock": { fr: "Article en rupture de stock", en: "Product out of stock" },
   "inventory.stock_adjusted": { fr: "Correction de stock", en: "Stock correction" },
+  "stock.transfer_requested": { fr: "Transfert de stock à approuver", en: "Stock transfer awaiting approval" },
   "inventory.product_deactivated": { fr: "Article désactivé", en: "Product deactivated" },
   "inventory.product_reactivated": { fr: "Article réactivé", en: "Product reactivated" },
   "verification.invalid_receipt": { fr: "Reçu invalide présenté", en: "Invalid receipt presented" },

@@ -364,7 +364,7 @@ router.put("/:userId/role", async (req, res) => {
       return res.status(400).json({ message: "Vous ne pouvez pas modifier votre propre rôle" });
     }
 
-    const { role } = req.body;
+    const role = req.body?.role;
     const validRoles = [
       "admin",
       "manager",
@@ -377,14 +377,21 @@ router.put("/:userId/role", async (req, res) => {
     }
 
     // A new role ends the user's open sessions: they sign in again and the
-    // app is rebuilt from the new rights.
+    // app is rebuilt from the new rights. The pages and actions granted one by
+    // one belonged to the former role and would replace those of the new one
+    // (accessPolicy.canAccessPage), so the user starts with the new role's own.
     const updated = await User.findByIdAndUpdate(
       req.params.userId,
-      { $set: { role }, ...(role !== target.role ? { $inc: { tokenVersion: 1 } } : {}) },
+      role === target.role ? {} : { $set: { role, permissions: [], actionPermissions: [] }, $inc: { tokenVersion: 1 } },
       { returnDocument: "after" }
-    ).select("_id username email role isActive");
+    ).select("_id username email role isActive permissions actionPermissions");
+    if (!updated) return res.status(404).json({ message: "User not found" });
+    res.locals.audit = {
+      resourceId: String(target._id),
+      summary: { target: target.username, before: target.role, after: role, customPermissionsRemoved: role !== target.role && Boolean(target.permissions?.length || target.actionPermissions?.length) },
+    };
 
-    if (updated && role !== target.role) {
+    if (role !== target.role) {
       // An administrator who loses the role loses notifications at once:
       // devices, live streams and notification history.
       if (target.role === "admin") await revokeNotificationAccess(target._id, "role_changed");
