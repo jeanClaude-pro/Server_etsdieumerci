@@ -32,14 +32,15 @@ class ReceiptError extends Error {
   }
 }
 
-function createCode() {
+/** 80 random bits after a prefix that tells what the paper is (DEP: here, TRF: for transfers). */
+function createCode(prefix = PREFIX) {
   let bits = BigInt(`0x${crypto.randomBytes(10).toString("hex")}`);
   let code = "";
   for (let index = 0; index < 16; index += 1) {
     code = ALPHABET[Number(bits & 31n)] + code;
     bits >>= 5n;
   }
-  return PREFIX + code;
+  return prefix + code;
 }
 
 /** Canonical code, or null. A keyboard scanner may send lower case. */
@@ -200,6 +201,7 @@ module.exports = {
   ReceiptError,
   confirmPayout,
   createCode,
+  hashCode,
   newPayout,
   normalizeCode,
   printReceipt,

@@ -2,8 +2,11 @@ const mongoose = require("mongoose");
 
 // Stock asked for another shop by the stock manager. Nothing leaves the stock
 // until an administrator approves; the approval and the stock movements are
-// one transaction (utils/stockTransfers.js).
+// one transaction (utils/stockTransfers.js). The goods then leave with a
+// printed slip whose code is scanned once in "Contrôle sortie".
 const STATUSES = ["pending", "approved", "rejected", "cancelled"];
+
+const EXIT_STATUSES = ["to_print", "printed", "out"];
 
 const itemSchema = new mongoose.Schema(
   {
@@ -20,6 +23,24 @@ const itemSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const exitSchema = new mongoose.Schema(
+  {
+    status: { type: String, enum: EXIT_STATUSES, default: "to_print" },
+    // The code itself only leaves the server on the printed slip.
+    codeHash: { type: String, required: true, select: false },
+    codeCiphertext: { type: String, required: true, select: false },
+    prints: { type: Number, default: 0 },
+    printedAt: { type: Date, default: null },
+    printedByName: { type: String, default: "", maxlength: 120 },
+    outAt: { type: Date, default: null },
+    outBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    outByName: { type: String, default: "", maxlength: 120 },
+    // The same scan sent again after a lost answer is not a second exit.
+    scanKey: { type: String, default: undefined, select: false },
+  },
+  { _id: false }
+);
+
 const stockTransferSchema = new mongoose.Schema(
   {
     number: { type: String, required: true, unique: true, maxlength: 40 },
@@ -28,6 +49,11 @@ const stockTransferSchema = new mongoose.Schema(
     items: { type: [itemSchema], validate: (items) => items.length > 0 },
     note: { type: String, default: "", maxlength: 300 },
     status: { type: String, enum: STATUSES, default: "pending" },
+    // The requester, while nobody has decided: unique, so that a person never
+    // has two requests waiting, even sent at the same instant.
+    pendingOf: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: undefined, select: false },
+    // From the approval on. Absent on transfers approved before this control.
+    exit: { type: exitSchema, default: undefined },
 
     requestedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
     requestedByName: { type: String, default: "", maxlength: 120 },
@@ -48,6 +74,15 @@ stockTransferSchema.index({ requestedBy: 1, requestedAt: -1 }, { name: "requeste
 stockTransferSchema.index(
   { requestedBy: 1, requestKey: 1 },
   { unique: true, name: "one_transfer_per_request", partialFilterExpression: { requestKey: { $type: "string" } } }
+);
+
+stockTransferSchema.index(
+  { pendingOf: 1 },
+  { unique: true, name: "one_pending_per_requester", partialFilterExpression: { pendingOf: { $type: "objectId" } } }
+);
+stockTransferSchema.index(
+  { "exit.codeHash": 1 },
+  { unique: true, name: "one_transfer_per_code", partialFilterExpression: { "exit.codeHash": { $type: "string" } } }
 );
 
 stockTransferSchema.statics.STATUSES = STATUSES;

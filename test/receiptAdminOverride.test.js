@@ -15,9 +15,9 @@ const routeStart = salesRoutes.indexOf('"/receipt-control/admin-mark-complete"')
 const routeEnd = salesRoutes.indexOf('router.get("/:id"', routeStart);
 const overrideRoute = salesRoutes.slice(routeStart, routeEnd);
 
-test("whoever opens a sales screen can reprint without receiving sale mutation rights", () => {
-  assert.match(salesRoutes, /requireSalesScreen = requirePageAccess\("\/", "\/sales"\)/);
-  assert.match(salesHistoryPage, /const canReprintSale = \(sale: Sale\) => Boolean\(currentUser\)/);
+test("whoever sells or may print from the history can reprint without receiving sale mutation rights", () => {
+  assert.match(salesRoutes, /requireReprint = requireAction\("\/sales", "print"\)/);
+  assert.match(salesHistoryPage, /const canReprintSale = \(sale: Sale\) => canDo\(sessionUser, "\/sales", "print"\)/);
   assert.match(salesHistoryPage, /sale\.saleEditApproval\?\.status !== "pending"/);
   assert.match(salesHistoryPage, /canReprintSale\(sale\) &&[\s\S]*?generateReceiptPDF/);
   assert.match(salesHistoryPage, /canReprintSale\(sale\) &&[\s\S]*?printSale\(sale, "receipt"\)/);
@@ -27,7 +27,7 @@ test("whoever opens a sales screen can reprint without receiving sale mutation r
 test("admin override route exists and is scoped to admin only", () => {
   assert.ok(routeStart > -1, "admin-mark-complete route not found");
   assert.match(overrideRoute, /authMiddleware/);
-  assert.match(overrideRoute, /requireReceiptRole\(\["admin"\]\)/);
+  assert.match(overrideRoute, /requireReceiptRight\(\(user\) => user\.role === "admin"\)/);
 });
 
 test("admin override independently validates ObjectIds instead of trusting the client", () => {

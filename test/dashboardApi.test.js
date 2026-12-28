@@ -142,7 +142,7 @@ test("dashboard and fiche de stock endpoints reject anonymous and non-admin user
     for (const role of ROLES.filter((role) => role !== "admin")) {
       const response = await get(path, role);
       assert.equal(response.status, 403, `${role} ${path}`);
-      assert.equal(response.body.message, "Access denied: Admins only");
+      assert.ok(!JSON.stringify(response.body).includes("stock"));
     }
   }
 });

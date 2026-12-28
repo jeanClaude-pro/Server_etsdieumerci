@@ -157,10 +157,12 @@ test("login answers the same way for an unknown email and a wrong password", asy
 test("user management refuses unknown permissions and self lock-out", async (t) => {
   const { call } = await startServer(t, makeUsers());
   const admin = tokenFor(ADMIN_ID);
-  const bogus = await call("PUT", `/users/${CASHIER_ID}/permissions`, admin, { permissions: ["/", "/../../etc"] });
-  assert.equal(bogus.status, 400);
-  const bogusAction = await call("PUT", `/users/${CASHIER_ID}/actions`, admin, { actionPermissions: ["<script>"] });
-  assert.equal(bogusAction.status, 400);
+  const access = async (value) => (await call("PUT", `/users/${CASHIER_ID}/access`, admin, { access: value })).status;
+  for (const bogus of [undefined, "all", {}, [null], ["/"], [{ module: "/../../etc", actions: [] }], [{ module: "constructor", actions: [] }], [{ module: "/admin", actions: [] }],
+    [{ module: "/audit", actions: [] }], [{ module: "/", actions: ["<script>"] }], [{ module: "/sales", actions: ["sell"] }], [{ module: "/", actions: ["sell", "sell"] }],
+    [{ module: "/" }], [{ module: "/", actions: "sell" }], [{ module: "/entry", actions: [] }, { module: "/entry", actions: [] }], [{ module: ["/"], actions: [] }]]) {
+    assert.equal(await access(bogus), 400, JSON.stringify(bogus));
+  }
   assert.equal((await call("PUT", `/users/${ADMIN_ID}/status`, admin)).status, 400);
   assert.equal((await call("PUT", `/users/${ADMIN_ID}/role`, admin, { role: "staff" })).status, 400);
   assert.equal((await call("POST", `/users/${CASHIER_ID}/revoke-sessions`, tokenFor(CASHIER_ID))).status, 403);

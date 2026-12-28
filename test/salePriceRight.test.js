@@ -18,7 +18,9 @@ test("every role but staff sets prices; an administrator can grant it to a staff
   for (const role of ["admin", "manager", "inventory_manager", "cashier_supervisor"]) assert.equal(canSetPrices({ role }), true, role);
   assert.equal(canSetPrices({ role: "staff" }), false);
   assert.equal(canSetPrices({ role: "staff", actionPermissions: ["reprint_receipts"] }), false);
-  assert.equal(canSetPrices({ role: "staff", actionPermissions: ["edit_receipts"] }), true);
+  assert.equal(canSetPrices({ role: "staff", permissions: ["/"] }), false);
+  assert.equal(canSetPrices({ role: "staff", permissions: ["/"], actionPermissions: ["edit_receipts"] }), true);
+  assert.equal(canSetPrices({ role: "manager", access: [{ module: "/", actions: ["sell"] }] }), false, "an administrator can take it away");
   for (const nobody of [null, undefined, {}]) assert.equal(canSetPrices(nobody), false);
 });
 

@@ -8,7 +8,7 @@ const Sale = require("../models/Sale");
 const Customer = require("../models/Customer");
 const Product = require("../models/Product");
 const authMiddleware = require("../middleware/auth");
-const { canSetPrices, requirePageAccess } = require("../utils/accessPolicy");
+const { canAccessPage, canDo, canSetPrices, requireAction, requirePageAccess } = require("../utils/accessPolicy");
 const { limitHistoryToToday, limitRecordToToday } = require("../utils/historyScope");
 const {
   normalizeExchangeRate,
@@ -22,6 +22,7 @@ const {
 } = require("../utils/queryHelpers");
 const { buildStockAdjustments, totalByProduct } = require("../utils/stockCalculations");
 const { StockChangeError, applyStockChange } = require("../utils/stockLedger");
+const { canSeeStock } = require("../utils/stockPrivacy");
 const { buildWalkInCustomer } = require("../utils/walkInCustomer");
 const { enqueueNotification } = require("../utils/notifications/service");
 const { requireAdminApproval } = require("../utils/changeRequests");
@@ -61,12 +62,14 @@ function receiptPayloadGuard(req, res, next) {
   next();
 }
 
-// The code of a receipt goes to whoever may open a sales screen, or to whom an
-// administrator gave the right to reprint: a session alone is not enough.
-const requireSalesScreen = requirePageAccess("/", "/sales");
+// The code of a receipt goes to whoever sells (printed after the sale) or may
+// reprint from the history: a session alone is not enough.
+const requireReprint = requireAction("/sales", "print");
 function requireReceiptReprintPermission(req, res, next) {
-  if (req.user.actionPermissions?.includes("reprint_receipts")) return next();
-  return requireSalesScreen(req, res, next);
+  // Given alone by an earlier version, without any sales screen.
+  if (!req.user.access && req.user.actionPermissions?.includes("reprint_receipts")) return next();
+  if (canDo(req.user, "/", "sell")) return next();
+  return requireReprint(req, res, next);
 }
 
 // A cancelled or superseded receipt shown at the cash desk or the exit is an
@@ -148,9 +151,10 @@ function replaySale(res, sale, fingerprint) {
   return res.status(200).json(safeSaleResponse(sale, receiptToken));
 }
 
-function requireReceiptRole(allowedRoles) {
+/** `allowed`: tells whether this user may scan here. Answers as the scan screens expect. */
+function requireReceiptRight(allowed) {
   return (req, res, next) => {
-    if (!allowedRoles.includes(req.user.role)) {
+    if (!allowed(req.user)) {
       return res.status(403).json({
         code: "ACCESS_DENIED",
         message: "ACCÈS REFUSÉ",
@@ -758,8 +762,8 @@ router.get("/", authMiddleware, requirePageAccess("/sales"), limitHistoryToToday
         totalRecords: total,
         revenue: totals.totalRevenue,
         expenses: totals.totalExpenses,
-        // The net is the administrator's figure, never the cashier supervisor's.
-        ...(req.user.role === "cashier_supervisor" ? {} : { net: totals.totalRevenue - totals.totalExpenses }),
+        // Never to the person who counts the cash: the count must stay honest.
+        ...(req.user.role !== "admin" && canAccessPage(req.user, "/reports/cash-closing") ? {} : { net: totals.totalRevenue - totals.totalExpenses }),
         salesCount: totals.saleCount,
         expensesCount: totals.expenseCount,
         completedCount: totals.completedCount,
@@ -902,7 +906,7 @@ router.get("/stats/daily", authMiddleware, requirePageAccess("/sales"), limitHis
 });
 
 /** ---------- CREATE SALE OR EXPENSE ---------- **/
-router.post("/", authMiddleware, requirePageAccess("/"), async (req, res) => {
+router.post("/", authMiddleware, requireAction("/", "sell"), async (req, res) => {
   try {
     const clientRequestId = String(req.get("X-Idempotency-Key") || "").trim();
     if (clientRequestId && !/^[A-Za-z0-9_-]{16,128}$/.test(clientRequestId)) {
@@ -1039,9 +1043,11 @@ router.post("/", authMiddleware, requirePageAccess("/"), async (req, res) => {
 
       if (typeof product.stock !== "number" || product.stock < quantity) {
         return res.status(400).json({
-          error: `Insufficient stock for ${
-            product.name || name || productId
-          }. Available: ${product.stock ?? 0}`,
+          code: "INSUFFICIENT_STOCK",
+          // How many are left is for administrators only (utils/stockPrivacy.js).
+          error: canSeeStock(req.user)
+            ? `Insufficient stock for ${product.name || name || productId}. Available: ${product.stock ?? 0}`
+            : `Stock insuffisant pour ${product.name || name || productId}. Actualisez les produits puis réessayez.`,
         });
       }
 
@@ -1382,7 +1388,7 @@ router.post(
   "/receipt/approve",
   authMiddleware,
   receiptScanLimiter,
-  requireReceiptRole(["cashier_supervisor", "admin"]),
+  requireReceiptRight((user) => canAccessPage(user, "/payment-approval")),
   receiptPayloadGuard,
   async (req, res) => {
     try {
@@ -1464,7 +1470,7 @@ router.post(
   "/receipt/verify",
   authMiddleware,
   receiptScanLimiter,
-  requireReceiptRole(["inventory_manager", "admin"]),
+  requireReceiptRight((user) => canAccessPage(user, "/payment-verification")),
   receiptPayloadGuard,
   async (req, res) => {
     try {
@@ -1591,7 +1597,7 @@ const ADMIN_OVERRIDE_MAX_IDS = 200;
 router.post(
   "/receipt-control/admin-mark-complete",
   authMiddleware,
-  requireReceiptRole(["admin"]),
+  requireReceiptRight((user) => user.role === "admin"),
   async (req, res) => {
     try {
       const rawIds = Array.isArray(req.body?.saleIds) ? req.body.saleIds : [];
@@ -1733,7 +1739,7 @@ router.post(
 router.get(
   "/edit-approvals/pending",
   authMiddleware,
-  requireReceiptRole(["admin"]),
+  requireReceiptRight((user) => user.role === "admin"),
   async (_req, res) => {
     try {
       const sales = await Sale.find({ "saleEditApproval.status": "pending" })
@@ -1751,7 +1757,7 @@ router.get(
 router.post(
   "/edit-approvals/:id/decision",
   authMiddleware,
-  requireReceiptRole(["admin"]),
+  requireReceiptRight((user) => user.role === "admin"),
   async (req, res) => {
     try {
       const decision = String(req.body?.decision || "").toLowerCase();
@@ -1995,7 +2001,7 @@ const expenseSaleApproval = {
 };
 
 /** ---------- EDIT SALE (Role-Based Restrictions) ---------- **/
-router.put("/:id", authMiddleware, requirePageAccess("/sales"), limitRecordToToday(Sale), ...requireAdminApproval("sale.expense_update", expenseSaleApproval, async (req, res) => {
+router.put("/:id", authMiddleware, requireAction("/sales", "edit"), limitRecordToToday(Sale), ...requireAdminApproval("sale.expense_update", expenseSaleApproval, async (req, res) => {
   try {
     const { id } = req.params;
     const {

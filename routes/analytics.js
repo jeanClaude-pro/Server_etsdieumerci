@@ -5,7 +5,7 @@ const Expense = require("../models/Expense");
 const Creditor = require("../models/Creditor");
 const Loan = require("../models/Loan");
 const authMiddleware = require("../middleware/auth");
-const { requireAdmin } = require("../utils/accessPolicy");
+const { requirePageAccess } = require("../utils/accessPolicy");
 const {
   BUSINESS_TIMEZONE,
   businessDateStart,
@@ -25,7 +25,7 @@ const {
 
 const router = express.Router();
 // Revenue, cash and debt figures: administrators only, enforced here.
-router.use(authMiddleware, requireAdmin);
+router.use(authMiddleware, requirePageAccess("/reports"));
 
 // Operating expenses exclude debt repayments: repaying a loan moves cash but
 // is not a cost of the period.

@@ -4,7 +4,8 @@ const router = express.Router();
 const Product = require("../models/Product");
 const StockMovement = require("../models/StockMovement");
 const authMiddleware = require("../middleware/auth");
-const { requirePageAccess } = require("../utils/accessPolicy");
+const { canDo, requireAction, requirePageAccess } = require("../utils/accessPolicy");
+const { productFor } = require("../utils/stockPrivacy");
 const isAdmin = require("../middleware/isAdmin");
 const { SELLABLE_PRODUCT_FILTER } = require("../utils/productAvailability");
 const {
@@ -79,7 +80,7 @@ function parseStockQuantity(value, fieldName = "stock") {
 }
 
 // GET /api/products - Get all products with optional filtering
-router.get("/", authMiddleware, requirePageAccess("/", "/sales", "/products", "/dashboard"), async (req, res) => {
+router.get("/", authMiddleware, requirePageAccess("/", "/sales", "/products"), async (req, res) => {
   try {
     const { search, category, status, availability, includeInactive } = req.query;
 
@@ -108,7 +109,7 @@ router.get("/", authMiddleware, requirePageAccess("/", "/sales", "/products", "/
     }
 
     const products = await Product.find(filter).sort({ createdAt: -1 });
-    res.json(products);
+    res.json(products.map((product) => productFor(req.user, product)));
   } catch (error) {
     console.error("Error fetching products:", error);
     res.status(500).json({ error: "Failed to fetch products" });
@@ -236,7 +237,7 @@ router.get("/:id/stock-card", authMiddleware, isAdmin, async (req, res) => {
 });
 
 // GET /api/products/:id - Get a single product by ID
-router.get("/:id", authMiddleware, requirePageAccess("/", "/sales", "/products", "/dashboard"), async (req, res) => {
+router.get("/:id", authMiddleware, requirePageAccess("/", "/sales", "/products"), async (req, res) => {
   try {
     const product = await Product.findById(req.params.id);
 
@@ -244,7 +245,7 @@ router.get("/:id", authMiddleware, requirePageAccess("/", "/sales", "/products",
       return res.status(404).json({ error: "Product not found" });
     }
 
-    res.json(product);
+    res.json(productFor(req.user, product));
   } catch (error) {
     console.error("Error fetching product:", error);
 
@@ -257,7 +258,7 @@ router.get("/:id", authMiddleware, requirePageAccess("/", "/sales", "/products",
 });
 
 // POST /api/products - Create a new product
-router.post("/", authMiddleware, isAdmin, async (req, res) => {
+router.post("/", authMiddleware, requireAction("/products", "create"), async (req, res) => {
   try {
     const {
       name,
@@ -303,7 +304,7 @@ router.post("/", authMiddleware, isAdmin, async (req, res) => {
       resourceId: String(savedProduct._id),
       summary: { name: savedProduct.name, stock: savedProduct.stock },
     };
-    res.status(201).json(savedProduct);
+    res.status(201).json(productFor(req.user, savedProduct));
   } catch (error) {
     console.error("Error creating product:", error);
     return sendProductMutationError(res, error, "Failed to create product");
@@ -312,7 +313,10 @@ router.post("/", authMiddleware, isAdmin, async (req, res) => {
 
 // POST /api/products/:id/stock-movements - Replenishment or correction.
 // Relative and atomic: never overwrites a concurrent sale.
-router.post("/:id/stock-movements", authMiddleware, isAdmin, async (req, res) => {
+// A new delivery may be entered by whom an administrator allows; correcting the
+// stock stays an administrator's decision, like every correction.
+const requireMovementRight = (req, res, next) => (req.body?.type === "restock" && canDo(req.user, "/products", "restock") ? next() : isAdmin(req, res, next));
+router.post("/:id/stock-movements", authMiddleware, requireMovementRight, async (req, res) => {
   try {
     const type = String(req.body?.type || "");
     const quantity = Number(req.body?.quantity);
@@ -359,7 +363,7 @@ router.post("/:id/stock-movements", authMiddleware, isAdmin, async (req, res) =>
       stockBefore,
       summary: { product: product?.name, type, quantity, stockBefore, stockAfter: product?.stock, reason },
     };
-    res.status(201).json(product);
+    res.status(201).json(productFor(req.user, product));
   } catch (error) {
     console.error("Error recording stock movement:", error);
     return sendProductMutationError(res, error, "Failed to record stock movement");

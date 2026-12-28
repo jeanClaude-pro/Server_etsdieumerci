@@ -4,12 +4,13 @@ const { enqueueNotification } = require("../utils/notifications/service");
 const ExchangeRate = require("../models/ExchangeRate");
 const authMiddleware = require("../middleware/auth");
 const { requireAdminApproval } = require("../utils/changeRequests");
+const { canAccessPage, canDo } = require("../utils/accessPolicy");
 
 // ==================== ADMINISTRATOR APPROVAL ====================
-// A manager may propose a new rate, a correction or a deactivation; the rate
+// Whoever has the "propose" action may propose a new rate, a correction or a deactivation; the rate
 // in force only changes once an administrator approves it.
 const RATE_PAGES = ["/rate"];
-const canProposeRate = (user) => user?.role === "admin" || user?.role === "manager";
+const canProposeRate = (user) => canDo(user, "/rate", "propose");
 const validRate = (value) => Number.isFinite(Number(value)) && Number(value) > 0;
 const rateView = (rate) => (rate ? { rate: rate.rate, notes: rate.notes || "", isActive: rate.isActive !== false } : null);
 
@@ -86,11 +87,10 @@ router.get("/current", authMiddleware, async (req, res) => {
   }
 });
 
-// GET exchange rate history (Admin only)
+// GET exchange rate history
 router.get("/history", authMiddleware, async (req, res) => {
   try {
-    // Check if user is admin
-    if (req.user.role !== "admin" && req.user.role !== "manager") {
+    if (!canAccessPage(req.user, "/rate")) {
       return res.status(403).json({ 
         error: "Only admins and managers can view rate history" 
       });
@@ -112,8 +112,7 @@ router.get("/history", authMiddleware, async (req, res) => {
 // CREATE new exchange rate (Admin only)
 router.post("/", authMiddleware, ...requireAdminApproval("rate.create", rateApproval.create, async (req, res) => {
   try {
-    // Check if user is admin
-    if (req.user.role !== "admin" && req.user.role !== "manager") {
+    if (!canProposeRate(req.user)) {
       return res.status(403).json({ 
         error: "Only admins and managers can set exchange rates" 
       });
@@ -176,8 +175,7 @@ router.post("/", authMiddleware, ...requireAdminApproval("rate.create", rateAppr
 // UPDATE exchange rate (Admin only)
 router.put("/:id", authMiddleware, ...requireAdminApproval("rate.update", rateApproval.update, async (req, res) => {
   try {
-    // Check if user is admin
-    if (req.user.role !== "admin" && req.user.role !== "manager") {
+    if (!canProposeRate(req.user)) {
       return res.status(403).json({ 
         error: "Only admins and managers can update exchange rates" 
       });
@@ -238,8 +236,7 @@ router.put("/:id", authMiddleware, ...requireAdminApproval("rate.update", rateAp
 // DEACTIVATE exchange rate (Admin only)
 router.patch("/:id/deactivate", authMiddleware, ...requireAdminApproval("rate.deactivate", rateApproval.deactivate, async (req, res) => {
   try {
-    // Check if user is admin
-    if (req.user.role !== "admin" && req.user.role !== "manager") {
+    if (!canProposeRate(req.user)) {
       return res.status(403).json({ 
         error: "Only admins and managers can deactivate exchange rates" 
       });

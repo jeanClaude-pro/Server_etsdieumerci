@@ -1,10 +1,10 @@
-// Daily cash closing (/reports/cash-closing). The cashier supervisor or an
-// administrator declares the counted cash; administrators compare, review and
+// Daily cash closing (/reports/cash-closing). The cashier supervisor, whoever
+// was given this page, or an administrator declares the counted cash; administrators compare, review and
 // carry it forward. The rules are in utils/cashClosing.js.
 const express = require("express");
 const mongoose = require("mongoose");
 const authMiddleware = require("../middleware/auth");
-const { requireRole, validateObjectIdParam } = require("../middleware/security");
+const { validateObjectIdParam } = require("../middleware/security");
 const { requireAdmin, requirePageAccess } = require("../utils/accessPolicy");
 const { requireAdminApproval } = require("../utils/changeRequests");
 const { addBusinessDays, businessDateStart, currentBusinessDate, nextBusinessDate, paginationMetadata, parsePagination } = require("../utils/queryHelpers");
@@ -21,9 +21,8 @@ const router = express.Router();
 router.use(authMiddleware, requirePageAccess("/reports/cash-closing"));
 router.param("id", validateObjectIdParam("cash closing ID"));
 
-// One closing per day, whoever counts. The name of the person who counted and
-// of the one who validated both stay in the history.
-const canDeclare = requireRole("cashier_supervisor", "admin");
+// One closing per day, whoever counts (every user of this page may). The name
+// of the person who counted and of the one who validated stay in the history.
 
 const context = (req, res) => ({
   user: req.user,
@@ -97,13 +96,13 @@ router.get("/today", handle(async (req, res) => {
   });
 }));
 
-router.put("/draft", canDeclare, handle(async (req, res) => {
+router.put("/draft", handle(async (req, res) => {
   const draft = await service.saveDraft(context(req, res), req.body);
   journal(res, draft);
   res.json({ success: true, draft: service.supervisorView(draft) });
 }));
 
-router.post("/", canDeclare, handle(async (req, res) => {
+router.post("/", handle(async (req, res) => {
   const key = String(req.get("X-Idempotency-Key") || "").trim();
   if (key && !/^[A-Za-z0-9_-]{16,128}$/.test(key)) throw new service.ClosingError(400, "INVALID_KEY", "Invalid idempotency key");
   const { closing, replayed } = await service.submitClosing(context(req, res), req.body, key || null);
@@ -111,7 +110,7 @@ router.post("/", canDeclare, handle(async (req, res) => {
   res.status(replayed ? 200 : 201).json({ success: true, closing: service.supervisorView(closing) });
 }));
 
-router.post("/:id/resubmit", canDeclare, handle(async (req, res) => {
+router.post("/:id/resubmit", handle(async (req, res) => {
   const closing = await service.resubmitClosing(context(req, res), req.params.id, req.body);
   journal(res, closing, { discrepancy: closing.outcome !== "balanced" });
   res.json({ success: true, closing: service.supervisorView(closing) });

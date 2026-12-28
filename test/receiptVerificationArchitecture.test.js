@@ -37,11 +37,11 @@ test("approval and verification enforce distinct operational roles", () => {
 
   assert.match(
     approvalBlock,
-    /authMiddleware,[\s\S]*?receiptScanLimiter,[\s\S]*?requireReceiptRole\(\["cashier_supervisor", "admin"\]\),[\s\S]*?receiptPayloadGuard/
+    /authMiddleware,[\s\S]*?receiptScanLimiter,[\s\S]*?requireReceiptRight\(\(user\) => canAccessPage\(user, "\/payment-approval"\)\),[\s\S]*?receiptPayloadGuard/
   );
   assert.match(
     verificationBlock,
-    /authMiddleware,[\s\S]*?receiptScanLimiter,[\s\S]*?requireReceiptRole\(\["inventory_manager", "admin"\]\),[\s\S]*?receiptPayloadGuard/
+    /authMiddleware,[\s\S]*?receiptScanLimiter,[\s\S]*?requireReceiptRight\(\(user\) => canAccessPage\(user, "\/payment-verification"\)\),[\s\S]*?receiptPayloadGuard/
   );
 });
 
@@ -122,7 +122,7 @@ test("normal sale aggregations and direct responses remove security internals", 
 test("raw-token retrieval is permission protected and rate limited", () => {
   const tokenRoute = salesRoutes.slice(salesRoutes.indexOf('"/:id/receipt-token"'));
   assert.match(tokenRoute, /authMiddleware,[\s\S]*?receiptTokenLimiter,[\s\S]*?requireReceiptReprintPermission/);
-  assert.match(salesRoutes, /return requireSalesScreen\(req, res, next\)/);
+  assert.match(salesRoutes, /return requireReprint\(req, res, next\)/);
   assert.match(salesRoutes, /actionPermissions\?\.includes\("reprint_receipts"\)/);
 });
 

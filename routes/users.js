@@ -4,7 +4,7 @@ const User = require("../models/User");
 const authMiddleware = require("../middleware/auth");
 const { validateObjectIdParam } = require("../middleware/security");
 const { ipKeyGenerator } = require("express-rate-limit");
-const { ADMIN_PATH, PAGE_ROLES, requireAdmin } = require("../utils/accessPolicy");
+const { asList, chosenAccess, effectiveAccess, parseAccess, requireAdmin } = require("../utils/accessPolicy");
 const { requireAdminApproval } = require("../utils/changeRequests");
 
 // ==================== ADMINISTRATOR APPROVAL ====================
@@ -59,21 +59,14 @@ const {
   revokeNotificationAccess,
 } = require("../utils/notifications/service");
 
-const KNOWN_PAGES = new Set(Object.keys(PAGE_ROLES));
 // What the administrators' list receives; nobody else gets the details.
-const ADMIN_FIELDS = "_id username email phone role isActive permissions actionPermissions createdAt details";
-const ACTION_KEY = /^[a-z][a-z0-9_]{1,48}$/;
+const ADMIN_FIELDS = "_id username email phone role isActive access permissions actionPermissions createdAt details";
 
-// Only known page paths / well-formed action keys are stored; anything else
-// in the request is refused instead of being saved as-is.
-function cleanPermissionList(value, isValid, max) {
-  if (!Array.isArray(value) || value.length > max) return null;
-  const out = [];
-  for (const item of value) {
-    if (typeof item !== "string" || !isValid(item)) return null;
-    if (!out.includes(item)) out.push(item);
-  }
-  return out;
+/** An account as the administrators' screens receive it. access: null = by the role. */
+function adminView(user) {
+  const { permissions, actionPermissions, ...account } = user.toObject?.() ?? user;
+  const chosen = chosenAccess({ ...account, permissions, actionPermissions });
+  return { ...account, access: chosen && asList(chosen) };
 }
 
 // This account is always hidden from other admins and cannot be modified/deleted by them.
@@ -102,10 +95,11 @@ function notifyAccountEvent(type, target, req, extra = {}) {
 router.get("/me", async (req, res) => {
   try {
     const user = await User.findById(req.user._id).select(
-      "_id username email role isActive permissions actionPermissions"
+      "_id username email role isActive access permissions actionPermissions"
     );
     if (!user) return res.status(404).json({ message: "User not found" });
-    res.json(user);
+    const { _id, username, email, role, isActive } = user;
+    res.json({ _id, username, email, role, isActive, access: asList(effectiveAccess(user)) });
   } catch (error) {
     console.error("Users route error:", error?.name || "Error");
     res.status(500).json({ message: "Internal server error" });
@@ -126,7 +120,7 @@ router.get("/", async (req, res) => {
       users = users.filter((u) => u.email !== SUPER_ADMIN_EMAIL);
     }
 
-    res.json(users);
+    res.json(users.map(adminView));
   } catch (error) {
     console.error("Users route error:", error?.name || "Error");
     res.status(500).json({ message: "Internal server error" });
@@ -175,7 +169,7 @@ router.post("/", async (req, res) => {
     const newUser = new User({ username, email, ...(phone ? { phone } : {}), ...(details ? { details } : {}), password: hashedPassword, role });
     await newUser.save();
 
-    const userResponse = await User.findById(newUser._id).select(ADMIN_FIELDS);
+    const userResponse = adminView(await User.findById(newUser._id).select(ADMIN_FIELDS));
     notifyAccountEvent("user.created", newUser, req, { role });
     res.status(201).json(userResponse);
   } catch (error) {
@@ -377,18 +371,18 @@ router.put("/:userId/role", async (req, res) => {
     }
 
     // A new role ends the user's open sessions: they sign in again and the
-    // app is rebuilt from the new rights. The pages and actions granted one by
-    // one belonged to the former role and would replace those of the new one
-    // (accessPolicy.canAccessPage), so the user starts with the new role's own.
+    // app is rebuilt from the new rights. The modules chosen one by one belonged
+    // to the former role and would replace those of the new one
+    // (accessPolicy.effectiveAccess), so the user starts with the new role's own.
     const updated = await User.findByIdAndUpdate(
       req.params.userId,
-      role === target.role ? {} : { $set: { role, permissions: [], actionPermissions: [] }, $inc: { tokenVersion: 1 } },
+      role === target.role ? {} : { $set: { role, permissions: [], actionPermissions: [] }, $unset: { access: "" }, $inc: { tokenVersion: 1 } },
       { returnDocument: "after" }
-    ).select("_id username email role isActive permissions actionPermissions");
+    ).select(ADMIN_FIELDS);
     if (!updated) return res.status(404).json({ message: "User not found" });
     res.locals.audit = {
       resourceId: String(target._id),
-      summary: { target: target.username, before: target.role, after: role, customPermissionsRemoved: role !== target.role && Boolean(target.permissions?.length || target.actionPermissions?.length) },
+      summary: { target: target.username, before: target.role, after: role, customPermissionsRemoved: role !== target.role && chosenAccess(target) !== null },
     };
 
     if (role !== target.role) {
@@ -398,7 +392,7 @@ router.put("/:userId/role", async (req, res) => {
       notifyAccountEvent("user.role_changed", updated, req, { fromRole: target.role, toRole: role });
     }
 
-    res.json(updated);
+    res.json(adminView(updated));
   } catch (error) {
     console.error("Users route error:", error?.name || "Error");
     res.status(500).json({ message: "Internal server error" });
@@ -471,66 +465,37 @@ router.delete("/:userId", async (req, res) => {
   }
 });
 
-// Update page permissions — admin only
-router.put("/:userId/permissions", async (req, res) => {
+/**
+ * Modules and actions of one user — administrators only. `access`: the exact
+ * list to give (an empty one closes everything), or null to follow the role.
+ * Applies to the user's very next request, without signing them out.
+ */
+router.put("/:userId/access", requireAdmin, async (req, res) => {
   try {
-    if (req.user.role !== "admin") {
-      return res.status(403).json({ message: "Access denied. Admin role required." });
-    }
-
-    // "/admin" belongs to the administrator role: it is never stored for anyone.
-    const permissions = cleanPermissionList(req.body?.permissions, (path) => KNOWN_PAGES.has(path), 50)?.filter((path) => path !== ADMIN_PATH);
-    if (!permissions) {
-      return res.status(400).json({ message: "Permissions must be an array" });
-    }
-
+    const { access, error } = parseAccess(req.body?.access);
+    if (error) return res.status(400).json({ code: "INVALID_ACCESS", message: error });
     const target = await User.findById(req.params.userId);
     if (!target) return res.status(404).json({ message: "User not found" });
     if (target.email === SUPER_ADMIN_EMAIL && !isSuperAdmin(req.user)) {
       return res.status(403).json({ message: "Action non autorisée sur ce compte" });
     }
-
-    const updated = await User.findByIdAndUpdate(
-      req.params.userId,
-      { permissions },
-      { returnDocument: "after" }
-    ).select("_id username email role isActive permissions actionPermissions");
-
-    res.json(updated);
+    if (target.role === "admin") {
+      return res.status(409).json({ code: "ADMIN_HAS_ALL", message: "Un administrateur a toujours accès à tout. Changez d'abord son rôle." });
+    }
+    // Tied to the role just read: a role changed meanwhile is not given the
+    // modules chosen for the former one.
+    const updated = await User.findOneAndUpdate(
+      { _id: target._id, role: target.role },
+      { $set: { permissions: [], actionPermissions: [], ...(access ? { access } : {}) }, ...(access ? {} : { $unset: { access: "" } }) },
+      { returnDocument: "after", runValidators: true }
+    ).select(ADMIN_FIELDS);
+    if (!updated) return res.status(409).json({ message: "Ce compte vient d'être modifié par une autre demande. Actualisez puis réessayez." });
+    const brief = (user) => (chosenAccess(user) ? asList(effectiveAccess(user)).map(({ module, actions }) => [module, ...actions].join(" ")) : "role");
+    res.locals.audit = { resourceId: String(target._id), summary: { target: target.username, before: brief(target), after: brief(updated) } };
+    return res.json(adminView(updated));
   } catch (error) {
     console.error("Users route error:", error?.name || "Error");
-    res.status(500).json({ message: "Internal server error" });
-  }
-});
-
-// Update action permissions — admin only
-router.put("/:userId/actions", async (req, res) => {
-  try {
-    if (req.user.role !== "admin") {
-      return res.status(403).json({ message: "Access denied. Admin role required." });
-    }
-
-    const actionPermissions = cleanPermissionList(req.body?.actionPermissions, (key) => ACTION_KEY.test(key), 50);
-    if (!actionPermissions) {
-      return res.status(400).json({ message: "actionPermissions must be an array" });
-    }
-
-    const target = await User.findById(req.params.userId);
-    if (!target) return res.status(404).json({ message: "User not found" });
-    if (target.email === SUPER_ADMIN_EMAIL && !isSuperAdmin(req.user)) {
-      return res.status(403).json({ message: "Action non autorisée sur ce compte" });
-    }
-
-    const updated = await User.findByIdAndUpdate(
-      req.params.userId,
-      { actionPermissions },
-      { returnDocument: "after" }
-    ).select("_id username email role isActive permissions actionPermissions");
-
-    res.json(updated);
-  } catch (error) {
-    console.error("Users route error:", error?.name || "Error");
-    res.status(500).json({ message: "Internal server error" });
+    return res.status(500).json({ message: "Internal server error" });
   }
 });
 

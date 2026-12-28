@@ -34,7 +34,8 @@ const CATALOGUE = [
   ["POST", "/api/categories", "category.create", "stock"],
   ["POST", "/api/stock-transfers", "transfer.request", "stock"],
   ["POST", "/api/stock-transfers/:id/decision", "transfer.decision", "stock"],
-  ["POST", "/api/stock-transfers/:id/cancel", "transfer.cancel", "stock"],
+  ["POST", "/api/stock-transfers/:id/receipt", "transfer.receipt_print", "receipts"],
+  ["POST", "/api/stock-transfers/exit/scan", "transfer.exit_confirm", "receipts"],
   ["POST", "/api/stock-transfers/shops", "shop.create", "stock"],
   ["PUT", "/api/stock-transfers/shops/:id", "shop.update", "stock"],
 
@@ -88,8 +89,7 @@ const CATALOGUE = [
   ["PUT", "/api/users/:id/role", "user.role_change", "users"],
   ["PUT", "/api/users/:id/status", "user.status_change", "users"],
   ["DELETE", "/api/users/:id", "user.delete", "users"],
-  ["PUT", "/api/users/:id/permissions", "user.permissions_change", "users"],
-  ["PUT", "/api/users/:id/actions", "user.actions_change", "users"],
+  ["PUT", "/api/users/:id/access", "user.access_change", "users"],
   ["PUT", "/api/users/:id/profile", "user.profile_change", "users"],
 
   ["PUT", "/api/settings/receipt", "settings.receipt_update", "settings"],
@@ -146,8 +146,7 @@ const PRIVILEGE_ACTIONS = new Set([
   "user.role_change",
   "user.status_change",
   "user.delete",
-  "user.permissions_change",
-  "user.actions_change",
+  "user.access_change",
   // A sign-in identifier: as sensitive as the rights themselves.
   "user.phone_change",
   "user.password_reset",

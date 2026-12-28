@@ -5,11 +5,11 @@ const Sale = require("../models/Sale"); // Make sure to import Sale model
 const authMiddleware = require("../middleware/auth");
 const { validateObjectIdParam } = require("../middleware/security");
 
-const { requirePageAccess } = require("../utils/accessPolicy");
+const { requireAdmin, requirePageAccess } = require("../utils/accessPolicy");
 
 router.use(authMiddleware);
 // The sale screen may look a customer up by phone; everything else is the
-// administrator-only Customers page.
+// Customers page. Correcting a record stays with administrators.
 const salesLookup = requirePageAccess("/", "/sales", "/customers");
 const customersPage = requirePageAccess("/customers");
 router.use((req, res, next) => (req.method === "GET" && req.path.startsWith("/phone/") ? salesLookup : customersPage)(req, res, next));
@@ -159,7 +159,7 @@ router.post("/:id/recalculate", async (req, res) => {
 });
 
 // PUT /api/customers/:id - Update a customer
-router.put("/:id", async (req, res) => {
+router.put("/:id", requireAdmin, async (req, res) => {
   try {
     const { name, email } = req.body;
     

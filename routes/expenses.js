@@ -4,7 +4,7 @@ const Expense = require("../models/Expense");
 const Creditor = require("../models/Creditor");
 const mongoose = require("mongoose");
 const authMiddleware = require("../middleware/auth");
-const { requireAdmin, requirePageAccess } = require("../utils/accessPolicy");
+const { requireAction, requireAdmin, requirePageAccess } = require("../utils/accessPolicy");
 const { limitHistoryToToday, limitRecordToToday } = require("../utils/historyScope");
 const { publicError, sendEmail } = require("../utils/emailService");
 const { requestKeyOf, withoutRequestKey } = require("../utils/requestKey");
@@ -14,7 +14,6 @@ const { calculateValidationRate } = require("../utils/financialCalculations");
 const { enqueueNotification } = require("../utils/notifications/service");
 const { requireAdminApproval } = require("../utils/changeRequests");
 const { rateLimit } = require("express-rate-limit");
-const { requireRole } = require("../middleware/security");
 const receipts = require("../utils/expenseReceipts");
 const {
   buildTimeframeFilter: buildBusinessTimeframeFilter,
@@ -855,8 +854,14 @@ const payoutScanLimiter = rateLimit({
 
 // The person who hands over the money, and nobody else. The paper is the
 // proof: a receipt printed yesterday can be scanned today.
-// Scanned in "Validation paiement" (page of fixed roles).
-router.post("/payout/scan", authMiddleware, requirePageAccess("/payment-approval"), requireRole("cashier_supervisor"), payoutScanLimiter, async (req, res) => {
+// Scanned in "Validation paiement". An administrator validates the expense and
+// reopens its receipt: the one who hands the money over is somebody else.
+const notAdmin = (req, res, next) => {
+  if (req.user.role !== "admin") return next();
+  res.locals.accessDenied = { reason: "role" };
+  return res.status(403).json({ message: "Forbidden" });
+};
+router.post("/payout/scan", authMiddleware, requireAction("/payment-approval", "expenses"), notAdmin, payoutScanLimiter, async (req, res) => {
   try {
     const expense = await receipts.confirmPayout({ user: req.user }, req.body?.token, requestKeyOf(req));
     receiptAudit(res, expense);
@@ -866,7 +871,7 @@ router.post("/payout/scan", authMiddleware, requirePageAccess("/payment-approval
   }
 });
 
-router.post("/:id/receipt", authMiddleware, requirePageAccess("/sortiehistory"), limitRecordToToday(Expense), async (req, res) => {
+router.post("/:id/receipt", authMiddleware, requireAction("/sortiehistory", "print"), limitRecordToToday(Expense), async (req, res) => {
   try {
     const key = String(req.get("X-Idempotency-Key") || "");
     if (!/^[A-Za-z0-9_-]{16,128}$/.test(key)) throw new receipts.ReceiptError(400, "INVALID_KEY", "Invalid idempotency key");
@@ -1043,7 +1048,7 @@ router.patch("/:id/reject", authMiddleware, requirePageAccess("/sortie", "/sorti
 }));
 
 /** ---------- UPDATE EXPENSE (ENHANCED FOR ALL STATUSES WITH ADMIN CHECK) ---------- **/
-router.put("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitRecordToToday(Expense), ...requireAdminApproval("expense.update", expenseApproval.update, async (req, res) => {
+router.put("/:id", authMiddleware, requireAction("/sortiehistory", "edit"), limitRecordToToday(Expense), ...requireAdminApproval("expense.update", expenseApproval.update, async (req, res) => {
   try {
     const { reason, recipientName, recipientPhone, amount, paymentMethod, updateReason } = req.body;
 
@@ -1232,7 +1237,7 @@ router.delete("/:id/admin", authMiddleware, requirePageAccess("/sortie", "/sorti
 });
 
 /** ---------- REGULAR DELETE EXPENSE (FOR PENDING ONLY) ---------- **/
-router.delete("/:id", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), limitRecordToToday(Expense), ...requireAdminApproval("expense.delete", expenseApproval.remove, async (req, res) => {
+router.delete("/:id", authMiddleware, requireAction("/sortiehistory", "delete"), limitRecordToToday(Expense), ...requireAdminApproval("expense.delete", expenseApproval.remove, async (req, res) => {
   try {
     const expense = await Expense.findById(req.params.id);
     if (!expense) {

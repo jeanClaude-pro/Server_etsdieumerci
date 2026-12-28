@@ -8,28 +8,23 @@ const { normalizeAmountSnapshot } = require("../utils/salePricing");
 const { enqueueNotification } = require("../utils/notifications/service");
 
 const router = express.Router();
-const adminOnly = (req, res, next) => {
-  if (req.user?.role === "admin") return next();
-  res.locals.accessDenied = { reason: "admin_required" };
-  return res.status(403).json({ error: "Administrator access required" });
-};
 const clean = (value) => String(value || "").trim();
 
-const { requirePageAccess } = require("../utils/accessPolicy");
+const { requireAction, requireAdmin, requirePageAccess } = require("../utils/accessPolicy");
 
 router.get("/selector", auth, requirePageAccess("/sortie", "/sortiehistory", "/remboursements"), async (_req, res) => {
   const rows = await Creditor.find({ isActive: true }).select("name type phone").sort({ name: 1 }).lean();
   res.json(rows);
 });
 
-router.use(auth, adminOnly);
+router.use(auth, requirePageAccess("/remboursements"));
 
 router.get("/", async (_req, res) => {
   const creditors = await Creditor.find().sort({ isActive: -1, name: 1 }).lean();
   res.json(creditors);
 });
 
-router.post("/", async (req, res) => {
+router.post("/", requireAction("/remboursements", "create"), async (req, res) => {
   const name = clean(req.body.name);
   if (!name || !["person", "bank", "company"].includes(req.body.type)) return res.status(400).json({ error: "Valid name and type are required" });
   const creditor = await Creditor.create({ name, type: req.body.type, phone: clean(req.body.phone), address: clean(req.body.address), createdBy: req.user._id || req.user.id });
@@ -41,7 +36,7 @@ router.post("/", async (req, res) => {
   res.status(201).json(creditor);
 });
 
-router.put("/:id", async (req, res) => {
+router.put("/:id", requireAdmin, async (req, res) => {
   const name = clean(req.body.name);
   if (!name || !["person", "bank", "company"].includes(req.body.type)) return res.status(400).json({ error: "Valid name and type are required" });
   const creditor = await Creditor.findByIdAndUpdate(req.params.id, { name, type: req.body.type, phone: clean(req.body.phone), address: clean(req.body.address), updatedBy: req.user._id || req.user.id }, { returnDocument: "after", runValidators: true });
@@ -49,7 +44,7 @@ router.put("/:id", async (req, res) => {
   res.json(creditor);
 });
 
-router.patch("/:id/archive", async (req, res) => {
+router.patch("/:id/archive", requireAdmin, async (req, res) => {
   const creditor = await Creditor.findByIdAndUpdate(req.params.id, { isActive: false, updatedBy: req.user._id || req.user.id }, { returnDocument: "after" });
   if (!creditor) return res.status(404).json({ error: "Creditor not found" });
   void enqueueNotification("debt.creditor_archived", {
@@ -60,7 +55,7 @@ router.patch("/:id/archive", async (req, res) => {
   res.json(creditor);
 });
 
-router.post("/:id/loans", async (req, res) => {
+router.post("/:id/loans", requireAction("/remboursements", "loan"), async (req, res) => {
   let snapshot;
   try { snapshot = normalizeAmountSnapshot(req.body); } catch (error) { return res.status(400).json({ error: error.message }); }
   const borrowedAt = req.body.borrowedAt ? new Date(req.body.borrowedAt) : new Date();

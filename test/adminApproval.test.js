@@ -237,18 +237,21 @@ test("every modification route reachable by a non-administrator is gated or crea
     "POST /sales/receipt/approve", "POST /sales/receipt/verify",
     // The expense itself does not change: its receipt is printed, then scanned.
     "POST /expenses/:id/receipt", "POST /expenses/payout/scan",
+    // Records an administrator may let a user add (utils/accessCatalogue.js);
+    // of the stock movements, deliveries only (see moduleAccess.integration).
+    "POST /products/", "POST /products/:id/stock-movements", "POST /categories/", "POST /creditors/", "POST /creditors/:id/loans",
   ]);
-  // Guarded by requireReceiptRole(["admin"]), checked against the source below.
+  // Guarded by requireReceiptRight for administrators, checked against the source below.
   const ADMIN_ROLE_ROUTES = new Set([
     "POST /sales/receipt-control/admin-mark-complete", "POST /sales/edit-approvals/:id/decision",
   ]);
   const salesSource = require("node:fs").readFileSync(require("node:path").join(__dirname, "../routes/sales.js"), "utf8");
   for (const key of ADMIN_ROLE_ROUTES) {
     const path = key.split(" /sales")[1];
-    assert.match(salesSource, new RegExp(`"${path.replace(/[/:]/g, (c) => `\\${c}`)}",\\s*authMiddleware,\\s*requireReceiptRole\\(\\["admin"\\]\\)`), key);
+    assert.match(salesSource, new RegExp(`"${path.replace(/[/:]/g, (c) => `\\${c}`)}",\\s*authMiddleware,\\s*requireReceiptRight\\(\\(user\\) => user\\.role === "admin"\\)`), key);
   }
   const routers = ["sales", "expenses", "entries", "exchangeRates", "users", "products", "creditors", "customers", "categories", "settings"];
-  const adminOnly = /isAdmin|requireAdmin|adminOnly|role !== "admin"|role !== 'admin'|!isAdminUser\(req\.user\)|requireReceiptRole\(\["admin"\]\)|status\(410\)|Le module Réservation a été supprimé|status\(405\)/;
+  const adminOnly = /isAdmin|requireAdmin|adminOnly|role !== "admin"|role !== 'admin'|!isAdminUser\(req\.user\)|status\(410\)|Le module Réservation a été supprimé|status\(405\)/;
   const unprotected = [];
   for (const name of routers) {
     const router = require(`../routes/${name}`);

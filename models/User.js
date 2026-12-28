@@ -48,6 +48,16 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: true,
     },
+    // Modules and actions an administrator chose for this user
+    // (utils/accessCatalogue.js). Absent: the role decides. An empty list is a
+    // choice too: no module at all.
+    access: {
+      type: [new mongoose.Schema({ module: { type: String, required: true }, actions: { type: [String], default: [] } }, { _id: false })],
+      default: undefined,
+    },
+    // Page and action permissions of the earlier versions. Still read, with
+    // the meaning they had, until `access` is saved for the user
+    // (utils/accessPolicy.formerAccess). Nothing writes them any more.
     permissions: {
       type: [String],
       default: [],

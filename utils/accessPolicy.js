@@ -1,73 +1,112 @@
-// Server-side page access policy.
+// Who may open which module, and do what in it.
 //
-// This table mirrors jean-client/src/config/navigation.ts. The client only
-// uses its copy to hide buttons; THIS copy is the one that decides. A route
-// protected with requirePageAccess() refuses the request even if a user
-// crafts it by hand, whatever the interface shows.
+// The client receives the result (effectiveAccess, sent with the session) to
+// build its menus and buttons. THIS file is the one that decides: a route
+// protected here refuses the request even if a user crafts it by hand.
 //
-// Rules (identical to the client):
-//   1. Fixed-role pages ignore custom page permissions.
-//   2. "Admin-only" pages are reserved to administrators.
-//   3. A user with custom page permissions may open exactly those pages.
-//   4. Otherwise the default role list of the page applies.
-//   5. "/admin" is a fixed-role page: accounts and passwords are managed by
-//      administrators alone. An earlier version could grant it to others;
-//      such a stored permission now opens nothing and changes nothing else.
-
-const PAGE_ROLES = Object.freeze({
-  "/": ["admin", "manager", "cashier_supervisor", "inventory_manager"], // Nouvelle vente
-  "/entry": ["admin", "cashier_supervisor", "inventory_manager", "manager"],
-  "/sortie": ["admin", "cashier_supervisor", "inventory_manager", "manager"],
-  "/rate": ["admin", "manager"],
-  "/sales": ["admin", "manager", "cashier_supervisor", "inventory_manager"],
-  "/entryhistory": ["admin", "cashier_supervisor", "inventory_manager", "manager"],
-  "/sortiehistory": ["admin", "cashier_supervisor", "inventory_manager", "manager"],
-  "/products": ["admin", "manager", "inventory_manager"],
-  "/customers": ["admin"],
-  "/payment-approval": ["admin", "cashier_supervisor"],
-  "/payment-verification": ["admin", "inventory_manager"],
-  "/dashboard": ["admin"],
-  "/reports": ["admin"],
-  "/reports/cash-closing": ["admin", "cashier_supervisor"],
-  "/remboursements": ["admin"],
-  "/admin/sale-edit-approvals": ["admin"],
-  "/admin": ["admin"],
-  "/audit": ["admin"],
-});
+//   1. An administrator may do everything; nobody can restrict one.
+//   2. A user whose access was chosen by an administrator (User.access) has
+//      exactly that, whatever the role.
+//   3. Otherwise the role decides (utils/accessCatalogue.js).
+//   4. Pages outside the catalogue belong to administrators alone.
+//
+// Read from the database on every request: a change applies at once.
+const { MODULES, ROLE_ACCESS } = require("./accessCatalogue");
 
 const ADMIN_PATH = "/admin";
 
-const FIXED_ROLE_PATHS = new Set([
-  ADMIN_PATH,
-  "/admin/sale-edit-approvals",
-  "/payment-approval",
-  "/payment-verification",
-  "/dashboard",
-  "/audit",
-  "/reports/cash-closing",
-]);
+// Modules that the pages-only permissions of earlier versions could change.
+const FORMER_PAGES = ["/", "/entry", "/sortie", "/rate", "/sales", "/entryhistory", "/sortiehistory", "/products"];
 
-const ADMIN_ONLY_PATHS = new Set(["/customers", "/reports", "/remboursements", "/audit"]);
+/**
+ * Permissions stored before modules had actions (User.permissions and
+ * User.actionPermissions), read with the meaning they had. Null: none.
+ * They disappear when an administrator saves the user's access.
+ */
+function formerAccess(user) {
+  const pages = (user.permissions || []).filter((page) => page !== ADMIN_PATH);
+  const extra = user.actionPermissions || [];
+  const prices = extra.includes("edit_receipts");
+  const reprints = extra.includes("reprint_receipts");
+  if (!pages.length && !prices && !reprints) return null;
+
+  const byRole = ROLE_ACCESS[user.role] || {};
+  const access = { ...byRole };
+  if (pages.length) {
+    for (const page of FORMER_PAGES) {
+      if (!pages.includes(page)) delete access[page];
+      else if (!access[page]) {
+        access[page] = page === "/" ? (user.role === "staff" ? ["sell"] : ["sell", "price"])
+          : page === "/sales" || page === "/sortiehistory" ? [...MODULES[page]] : [];
+      }
+    }
+  }
+  if (prices && access["/"]) access["/"] = [...new Set([...access["/"], "price"])];
+  if (reprints && access["/sales"]) access["/sales"] = [...new Set([...access["/sales"], "print"])];
+  return access;
+}
+
+/** Access chosen for this user: { page: [actions] }, or null when the role decides. */
+function chosenAccess(user) {
+  if (!user || user.role === "admin") return null;
+  if (Array.isArray(user.access)) {
+    // Saved before a module or an action was withdrawn: that part opens nothing.
+    return Object.fromEntries(user.access.filter(({ module }) => Object.hasOwn(MODULES, module))
+      .map(({ module, actions }) => [module, (actions || []).filter((action) => MODULES[module].includes(action))]));
+  }
+  return formerAccess(user);
+}
+
+function effectiveAccess(user) {
+  if (!user?.role || user.isActive === false) return {};
+  return chosenAccess(user) || ROLE_ACCESS[user.role] || {};
+}
+
+/** Same access as a list, in the order of the catalogue: the shape stored and sent. */
+const asList = (access) => Object.keys(MODULES).filter((module) => access[module])
+  .map((module) => ({ module, actions: MODULES[module].filter((action) => access[module].includes(action)) }));
+
+/**
+ * The access an administrator sends for a user. Null means "by the role".
+ * Anything unknown is refused, never ignored: what is saved is what was shown.
+ */
+function parseAccess(value) {
+  if (value === null) return { access: null };
+  const problem = { error: "Accès demandé invalide" };
+  if (!Array.isArray(value) || value.length > Object.keys(MODULES).length) return problem;
+  const access = {};
+  for (const item of value) {
+    const { module, actions } = item || {};
+    if (typeof module !== "string" || !Object.hasOwn(MODULES, module) || access[module] || !Array.isArray(actions)) return problem;
+    if (new Set(actions).size !== actions.length || actions.some((action) => !MODULES[module].includes(action))) return problem;
+    access[module] = actions;
+  }
+  return { access: asList(access) };
+}
 
 function canAccessPage(user, path) {
   if (!user || !user.role || user.isActive === false) return false;
-  const roles = PAGE_ROLES[path];
-  if (!roles) return false;
-  if (ADMIN_ONLY_PATHS.has(path)) return user.role === "admin";
-  if (FIXED_ROLE_PATHS.has(path)) return roles.includes(user.role);
-  const granted = Array.isArray(user.permissions) ? user.permissions : [];
-  const permissions = granted.filter((page) => page !== ADMIN_PATH);
-  if (permissions.length > 0) return user.role === "admin" || permissions.includes(path);
-  return roles.includes(user.role);
+  if (user.role === "admin") return true;
+  return Object.hasOwn(MODULES, path) && Boolean(effectiveAccess(user)[path]);
 }
 
-/**
- * May type a selling price. Every role but "staff" does; a staff member sells
- * at the catalogue price unless an administrator granted "edit_receipts".
- */
-function canSetPrices(user) {
-  if (!user?.role) return false;
-  return user.role !== "staff" || (user.actionPermissions || []).includes("edit_receipts");
+function canDo(user, path, action) {
+  if (!MODULES[path]?.includes(action)) throw new Error(`Unknown action: ${path} ${action}`);
+  if (!canAccessPage(user, path)) return false;
+  return user.role === "admin" || effectiveAccess(user)[path].includes(action);
+}
+
+/** May type a selling price; the others sell at the catalogue price. */
+const canSetPrices = (user) => canDo(user, "/", "price");
+
+function refuse(res, denied) {
+  res.locals.accessDenied = denied;
+  return res.status(403).json({
+    code: "ACCESS_DENIED",
+    // Both fields: the screens read one or the other.
+    error: "Accès refusé : votre rôle ne permet pas cette opération.",
+    message: "Accès refusé : votre rôle ne permet pas cette opération.",
+  });
 }
 
 /**
@@ -75,14 +114,13 @@ function canSetPrices(user) {
  * of the given pages. Must run after the authentication middleware.
  */
 function requirePageAccess(...paths) {
-  return (req, res, next) => {
-    if (paths.some((path) => canAccessPage(req.user, path))) return next();
-    res.locals.accessDenied = { reason: "page_access", pages: paths };
-    return res.status(403).json({
-      code: "ACCESS_DENIED",
-      message: "Accès refusé : votre rôle ne permet pas cette opération.",
-    });
-  };
+  return (req, res, next) => (paths.some((path) => canAccessPage(req.user, path)) ? next() : refuse(res, { reason: "page_access", pages: paths }));
+}
+
+/** Same, for one action of one module. */
+function requireAction(path, action) {
+  if (!MODULES[path]?.includes(action)) throw new Error(`Unknown action: ${path} ${action}`);
+  return (req, res, next) => (canDo(req.user, path, action) ? next() : refuse(res, { reason: "action_access", pages: [path], action }));
 }
 
 function requireAdmin(req, res, next) {
@@ -92,12 +130,15 @@ function requireAdmin(req, res, next) {
 }
 
 module.exports = {
-  ADMIN_ONLY_PATHS,
   ADMIN_PATH,
-  FIXED_ROLE_PATHS,
-  PAGE_ROLES,
+  asList,
   canAccessPage,
+  canDo,
   canSetPrices,
+  chosenAccess,
+  effectiveAccess,
+  parseAccess,
+  requireAction,
   requireAdmin,
   requirePageAccess,
 };

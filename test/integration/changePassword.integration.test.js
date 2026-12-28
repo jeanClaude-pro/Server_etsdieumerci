@@ -113,9 +113,7 @@ test("nobody but an administrator can change a password, even with the old page 
 test("the Administration page can no longer be granted; the role's other pages do not move", async () => {
   const admin = await person();
   const { id } = await person("cashier_supervisor");
-  const saved = await app.api("PUT", `/users/${id}/permissions`, { permissions: ["/admin"] }, admin.id);
-  assert.equal(saved.status, 200);
-  assert.deepEqual(saved.body.permissions, []);
+  assert.equal((await app.api("PUT", `/users/${id}/access`, { access: [{ module: "/admin", actions: [] }] }, admin.id)).status, 400);
   assert.equal((await app.api("GET", "/entries", undefined, id)).status, 200, "default pages kept");
 });
 

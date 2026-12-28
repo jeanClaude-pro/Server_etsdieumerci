@@ -3,7 +3,7 @@ const Product = require("../models/Product");
 const Sale = require("../models/Sale");
 const StockMovement = require("../models/StockMovement");
 const authMiddleware = require("../middleware/auth");
-const isAdmin = require("../middleware/isAdmin");
+const { requireAdmin } = require("../utils/accessPolicy");
 const {
   LOW_STOCK_FILTER,
   OUT_OF_STOCK_FILTER,
@@ -29,7 +29,7 @@ const { isPieceUnitExpression, unitDimension } = require("../utils/inventoryUnit
 // Operational inventory control for administrators. Read-only: no handler in
 // this file writes to any collection. Monetary reporting stays in Analytics.
 const router = express.Router();
-router.use(authMiddleware, isAdmin);
+router.use(authMiddleware, requireAdmin);
 
 const CATEGORY_LIMIT = 8;
 const ATTENTION_LIMIT = 6;

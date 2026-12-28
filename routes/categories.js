@@ -1,15 +1,15 @@
 const express = require("express");
 const router = express.Router();
 
-const isAdmin = require("../middleware/isAdmin");
 const authMiddleware = require("../middleware/auth");
+const { requireAction } = require("../utils/accessPolicy");
 
 const Category = require("../models/Category");
 
 router.use(authMiddleware);
 
 // Create a new category
-router.post("/", isAdmin, async (req, res) => {
+router.post("/", requireAction("/products", "create"), async (req, res) => {
   try {
     const name = String(req.body?.name || "").trim();
     const description = String(req.body?.description || "").trim();

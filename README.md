@@ -4,7 +4,7 @@ Express 5 + MongoDB (Mongoose 8) API behind the ETS. DIEU MERCI point of sale an
 sales and receipts, stock ledger, cash in / cash out, debts, exchange rate, reports and an audit trail.
 
 Every request is checked **on the server**. Hiding a button in the interface is never the protection:
-each route verifies the token, the role, the page permission and the data it receives.
+each route verifies the token, the role, the module and action given to the user, and the data it receives.
 
 ---
 
@@ -56,7 +56,7 @@ middleware/
 models/                  Mongoose schemas (Product, Sale, StockMovement, Entry, Expense, AuditLog, …)
 routes/                  one router per area (sales, products, entries, expenses, analytics, audit, …)
 utils/
-  accessPolicy.js        which role / permission can reach which page and API
+  accessPolicy.js        who may open which module and do what in it (list: accessCatalogue.js)
   profitPipeline.js      aggregation stages for valid sale lines (revenue, units)
   stockLedger.js         stock movements, opening / closing stock per period
   auditActions.js        catalogue of actions and their category
@@ -69,9 +69,14 @@ test/                    node:test suites (no database needed)
 
 `utils/accessPolicy.js` is the single source of truth and mirrors the client navigation:
 
-- Fixed-role pages: `/reports`, `/customers`, `/remboursements`, `/audit`, `/dashboard`, `/admin` are **admin only**;
-  `/rate` (exchange rate) is admin **and manager**.
-- Other pages follow the role defaults or the user's custom page permissions (set in Administration).
+- **Modules and actions** (`utils/accessCatalogue.js`): the list of modules, the actions of each and what every role has by
+  default. An administrator can replace it for one user with `PUT /api/users/:id/access` — `{ access: [{ module, actions }] }`,
+  or `null` to follow the role again. It applies to the next request, without signing the user out, and is written in the audit log.
+  Routes ask `requirePageAccess(page)` or `requireAction(page, action)`; the client only copies the result.
+- Administrators always have everything. `/admin`, the approvals and `/audit` can never be given, nor can: validating an expense,
+  approving a request or a transfer, voiding a sale, editing an article or correcting its stock, passwords.
+- `User.permissions` and `User.actionPermissions` (earlier versions) are still read with the meaning they had until the user's
+  access is saved once; nothing writes them any more.
 - `requirePageAccess(...)` protects each router; refusals are logged with the flag `ACCESS_DENIED`.
 - **Histories** (sales, cash in, cash out): only administrators read another day. For every other role,
   `utils/historyScope.js` refuses other periods and records created on another day (`403`, code `TODAY_ONLY`),
@@ -91,11 +96,16 @@ test/                    node:test suites (no database needed)
   - `timeseries` returns zero-filled day / week / month buckets for the trend chart.
 - **Stock** — every change is a `StockMovement`; the dashboard tells, per sold item, the opening stock of the
   period, what came in, what was sold and what remains.
-- **Stock transfers** (`utils/stockTransfers.js`, `/api/stock-transfers`) — the stock manager (`inventory_manager`) asks for
-  available articles to be sent to a shop defined by an administrator (`Shop`). Asking changes no stock; quantities already asked
-  for are no longer offered. An administrator confirms or refuses: the confirmation takes every article out in one transaction
-  (`transfer_out` movements) or, if one is short, none, and the request waits. Nothing is written in the other shop's own system.
-- **Role change** — `PUT /api/users/:id/role` ends the user's sessions and removes the pages and actions granted one by one,
+- **Stock figures** (`utils/stockPrivacy.js`) — only administrators receive them. The others get `availability`
+  (`in`, `low`, `out`): `stock` and `minStock` are removed from every product answer, refusals never say how many are left, and the
+  dashboard and the stock card are administrators' only.
+- **Stock transfers** (`utils/stockTransfers.js`, `/api/stock-transfers`) — whoever has the action (`inventory_manager` by default)
+  asks for available articles to be sent to a shop defined by an administrator (`Shop`: Administration, « Boutiques »). Asking
+  changes no stock. One request at a time: until an administrator decides, its author can neither send another nor withdraw it
+  (unique index on `pendingOf`). The approval takes every article in one transaction (`transfer_out` movements) or, if one is short,
+  none, and the request waits. It also creates a single-use code (`TRF:…`, encrypted): `POST /:id/receipt` prints the slip (every copy
+  counted and journaled), `POST /exit/scan` lets the goods out once in "Contrôle sortie". Nothing is written in the other shop's system.
+- **Role change** — `PUT /api/users/:id/role` ends the user's sessions and removes the modules and actions chosen one by one,
   which would otherwise replace those of the new role.
 
 - **Printing** — the server never prints. Every document is printed by the browser, through the printer driver of the

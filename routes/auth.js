@@ -9,7 +9,7 @@ const generateToken = require("../utils/generateToken");
 const { rateLimit, ipKeyGenerator } = require("express-rate-limit");
 const authMiddleware = require("../middleware/auth");
 const { normalizePhone } = require("../utils/phone");
-const { requirePageAccess } = require("../utils/accessPolicy");
+const { asList, effectiveAccess, requirePageAccess } = require("../utils/accessPolicy");
 const { consumePasswordAttempt } = require("../utils/securityThrottle");
 const {
   BCRYPT_ROUNDS,
@@ -65,8 +65,8 @@ function safeUser(user) {
     phone: user.phone || null,
     role: user.role,
     isActive: user.isActive,
-    permissions: user.permissions || [],
-    actionPermissions: user.actionPermissions || [],
+    // Modules and actions, already decided: the app has no rule of its own.
+    access: asList(effectiveAccess(user)),
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
   };

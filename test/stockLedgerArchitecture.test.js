@@ -43,9 +43,9 @@ test("every sale path records its own movement type inside the sale transaction"
   assert.match(sales, /if \(product\.status !== "active"\)/);
 });
 
-test("the dashboard route is admin-only and read-only", () => {
+test("the dashboard route is protected and read-only", () => {
   const dashboard = read("routes/dashboard.js");
-  assert.match(dashboard, /router\.use\(authMiddleware, isAdmin\)/);
+  assert.match(dashboard, /router\.use\(authMiddleware, requireAdmin\)/);
   assert.doesNotMatch(dashboard, /router\.(post|put|patch|delete)\(/);
   assert.doesNotMatch(dashboard, /\.(save|create|insertMany|updateOne|updateMany|findOneAndUpdate|bulkWrite|deleteOne|deleteMany)\(/);
   assert.doesNotMatch(dashboard, /require\("\.\.\/models\/ExchangeRate"\)/, "no monetary or rate data is read");
@@ -61,7 +61,7 @@ test("products are permanent catalogue records and can only be made inactive", (
   assert.match(products, /updateData\.status = status/);
 });
 
-test("the fiche de stock endpoint is admin-only like exact stock figures elsewhere", () => {
+test("the fiche de stock is admin-only; deliveries are given apart from the products page", () => {
   assert.match(read("routes/products.js"), /router\.get\("\/:id\/stock-card", authMiddleware, isAdmin,/);
-  assert.match(read("routes/products.js"), /router\.post\("\/:id\/stock-movements", authMiddleware, isAdmin,/);
+  assert.match(read("routes/products.js"), /router\.post\("\/:id\/stock-movements", authMiddleware, requireMovementRight,/);
 });

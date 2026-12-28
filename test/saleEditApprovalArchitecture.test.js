@@ -18,7 +18,7 @@ test("every non-admin sale edit is queued without mutating authoritative stock o
 });
 
 test("only admin can decide and approval applies stock atomically", () => {
-  assert.match(routes, /"\/edit-approvals\/:id\/decision"[\s\S]*requireReceiptRole\(\["admin"\]\)/);
+  assert.match(routes, /"\/edit-approvals\/:id\/decision"[\s\S]*requireReceiptRight\(\(user\) => user\.role === "admin"\)/);
   assert.match(routes, /const approvedSale = await runTransaction/);
   assert.match(routes, /buildStockAdjustments\(current\.items, proposal\.items\)/);
   assert.match(routes, /saleEditApprovalHistory: reviewed/);

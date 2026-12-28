@@ -39,7 +39,10 @@ const product = async (name, stock, extra = {}) => ok(await app.api("POST", "/pr
 const ask = (items, who = "stock", extra = {}, headers) => call("POST", "", { shopId: shop._id, items: items.map(([one, quantity]) => ({ productId: one._id, quantity })), ...extra }, who, headers);
 const decide = (id, decision, who = "patron", note) => call("POST", `/${id}/decision`, { decision, note }, who);
 const stockOf = async (one) => (await Product.findById(one._id)).stock;
-const available = async (who = "stock") => Object.fromEntries(ok(await call("GET", "/products", undefined, who)).data.map((row) => [row.name, row.available]));
+const offered = async (who = "stock") => ok(await call("GET", "/products", undefined, who)).data.map((row) => row.name).sort();
+const print = (id, who = "stock") => call("POST", `/${id}/receipt`, {}, who);
+const scan = (token, who = "stock2", headers) => call("POST", "/exit/scan", { token }, who, headers);
+const approved = async (items) => { const { data } = ok(await ask(items), 201); ok(await decide(data._id, "approved")); return data; };
 
 test("asking moves nothing; the approval takes each quantity once and writes it in the stock ledger", async () => {
   const [bag, belt] = [await product("Sac", 20), await product("Ceinture", 5)];
@@ -67,35 +70,110 @@ test("asking moves nothing; the approval takes each quantity once and writes it 
   assert.deepEqual(stored.items.map((item) => item.stockAfter), [12, 0]);
 });
 
-test("a refusal or a cancellation leaves the stock as it was", async () => {
-  const bag = await product("Sac", 10);
+test("while a request waits, its author can do nothing more; the decision frees them", async () => {
+  const [bag, belt] = [await product("Sac", 10), await product("Ceinture", 10)];
   const first = ok(await ask([[bag, 4]]), 201).data;
-  assert.deepEqual(ok(await decide(first._id, "rejected", "patron", "Pas maintenant")).data.reviewNote, "Pas maintenant");
+  refused(await ask([[belt, 1]]), 409, "REQUEST_PENDING");
+  refused(await ask([[bag, 1]]), 409, "REQUEST_PENDING");
+  assert.equal((await call("POST", `/${first._id}/cancel`, {}, "stock")).status, 404, "no withdrawal either");
+  refused(await print(first._id), 409, "NOT_APPROVED");
+  refused(await print(first._id, "patron"), 409, "NOT_APPROVED");
+  ok(await ask([[belt, 1]], "stock2"), 201); // a colleague is not concerned
+  assert.equal(ok(await decide(first._id, "rejected", "patron", "Pas maintenant")).data.reviewNote, "Pas maintenant");
+  refused(await print(first._id), 409, "NOT_APPROVED");
   const second = ok(await ask([[bag, 4]]), 201).data;
-  refused(await call("POST", `/${second._id}/cancel`, {}, "stock2"), 404);
-  assert.equal(ok(await call("POST", `/${second._id}/cancel`, {}, "stock")).data.status, "cancelled");
-  refused(await decide(second._id, "approved"), 409, "ALREADY_DECIDED");
-  assert.equal(await stockOf(bag), 10);
-  assert.equal(await StockMovement.countDocuments({ type: "transfer_out" }), 0);
-  assert.deepEqual(await available(), { Sac: 10 });
+  ok(await decide(second._id, "approved"));
+  ok(await ask([[bag, 1]]), 201);
+  assert.equal(await stockOf(bag), 6);
+
+  await StockTransfer.collection.deleteMany({});
+  await StockTransfer.init();
+  const burst = await Promise.all(Array.from({ length: 6 }, (_, index) => ask([[index % 2 ? bag : belt, 1]], "stock", {}, { "X-Idempotency-Key": crypto.randomUUID() })));
+  assert.deepEqual(burst.map((answer) => answer.status).sort(), [201, 409, 409, 409, 409, 409], "even at the same instant");
+  assert.equal(await StockTransfer.countDocuments(), 1);
 });
 
-test("only available articles, within the stock and what is already asked for", async () => {
+test("only available articles, within the stock and what is already asked for; no figure is told", async () => {
   const [bag, empty, off] = [await product("Sac", 10), await product("Vide", 0), await product("Retiré", 9, { status: "inactive" })];
   const cloth = await product("Tissu", 2.5, { unit: "kg" });
-  assert.deepEqual(await available(), { Sac: 10, Tissu: 2.5 });
-  refused(await ask([[bag, 11]]), 409, "INSUFFICIENT_STOCK");
+  assert.deepEqual(await offered(), ["Sac", "Tissu"]);
+  const refusal = refused(await ask([[bag, 11]]), 409, "INSUFFICIENT_STOCK");
+  assert.ok(!/10/.test(JSON.stringify({ ...refusal, productId: "" })), JSON.stringify(refusal));
   refused(await ask([[empty, 1]]), 409, "INSUFFICIENT_STOCK");
   refused(await ask([[off, 1]]), 409, "PRODUCT_UNAVAILABLE");
   refused(await ask([[bag, 1.5]]), 400, "INVALID_QUANTITY");
-  ok(await ask([[cloth, 1.5]]), 201);
-  ok(await ask([[bag, 7]]), 201);
-  assert.deepEqual(await available(), { Sac: 3, Tissu: 1 });
-  assert.equal(refused(await ask([[bag, 4]], "stock2"), 409, "INSUFFICIENT_STOCK").available, 3);
   for (const quantity of [0, -1, "abc", null, true, 1e9, 0.00001]) refused(await ask([[bag, quantity]]), 400, "INVALID_QUANTITY");
   refused(await ask([[bag, 1], [bag, 1]]), 400, "DUPLICATE_ITEM");
   refused(await ask([]), 400, "NO_ITEMS");
   refused(await call("POST", "", { shopId: "x", items: [{ productId: bag._id, quantity: 1 }] }, "stock"), 400, "NO_SHOP");
+  ok(await ask([[cloth, 2.5], [bag, 7]]), 201);
+  assert.deepEqual(await offered(), ["Sac"], "all the cloth is already asked for");
+  refused(await ask([[bag, 4]], "stock2"), 409, "INSUFFICIENT_STOCK");
+  ok(await ask([[bag, 3]], "stock2"), 201);
+
+  const figures = /"(stock|available|pending|currentStock|stockBefore|stockAfter|pendingOf)":/;
+  const mine = ok(await call("GET", "", undefined, "stock"));
+  assert.ok(!figures.test(JSON.stringify(mine)), JSON.stringify(mine));
+  ok(await decide(mine.data[0]._id, "approved"));
+  const after = await print(mine.data[0]._id);
+  for (const body of [ok(await call("GET", "", undefined, "stock")), ok(after), ok(await call("GET", "/products", undefined, "stock"))]) assert.ok(!figures.test(JSON.stringify(body)), JSON.stringify(body));
+  assert.equal(ok(await call("GET", "", undefined, "patron")).data.find((row) => row.status === "pending").items[0].currentStock, 3, "the administrator sees it");
+});
+
+test("the slip is printed after the approval and lets the goods out once, on paper only", async () => {
+  const bag = await product("Sac", 10);
+  const request = await approved([[bag, 4]]);
+  assert.equal(await stockOf(bag), 6);
+  const listed = ok(await call("GET", "?status=to_control", undefined, "patron"));
+  assert.deepEqual([listed.toControlCount, listed.data[0].exit.status], [1, "to_print"]);
+  assert.ok(!/code/i.test(JSON.stringify(listed.data[0].exit)), "the code is never listed");
+  refused(await print(request._id, "stock2"), 404); // somebody else's
+  for (const who of ["gerant", "caisse", "vendeur"]) refused(await print(request._id, who), 403);
+
+  const first = ok(await print(request._id));
+  assert.match(first.code, /^TRF:[0-9A-HJKMNP-TV-Z]{16}$/);
+  assert.deepEqual([first.data.exit.status, first.data.exit.prints, first.data.exit.printedByName], ["printed", 1, "stock"]);
+  const again = ok(await print(request._id, "patron"));
+  assert.deepEqual([again.code, again.data.exit.prints], [first.code, 2], "a torn slip: same code, numbered copy");
+
+  for (const who of ["gerant", "caisse", "vendeur"]) refused(await scan(first.code, who), 403);
+  for (const wrong of ["", "TRF:", `EDM1:${"A".repeat(43)}`, "DEP:0123456789ABCDEF", { $ne: "" }, [first.code]]) assert.equal((await scan(wrong)).status, 400, JSON.stringify(wrong));
+  refused(await scan("TRF:0000000000000000"), 404, "NOT_FOUND");
+
+  const key = { "X-Idempotency-Key": crypto.randomUUID() };
+  const answers = await Promise.all([scan(first.code.toLowerCase(), "stock2", key), scan(first.code, "patron"), scan(first.code, "stock")]);
+  assert.deepEqual(answers.map((answer) => answer.body.code).sort(), ["ALREADY_VERIFIED", "ALREADY_VERIFIED", "APPROVED"]);
+  const winner = answers.find((answer) => answer.body.code === "APPROVED").body;
+  assert.deepEqual([winner.receiptNumber, winner.shopName, winner.items, winner.approvedBy], [request.number, "Mitwaba", [{ name: "Sac", quantity: 4, unit: "pcs" }], "patron"]);
+  assert.equal(refused(await scan(first.code, "stock2"), 409).code, "ALREADY_VERIFIED");
+  refused(await print(request._id), 409, "ALREADY_OUT");
+  assert.equal(ok(await call("GET", "?status=to_control", undefined, "patron")).toControlCount, 0);
+  assert.equal(await stockOf(bag), 6, "leaving changes no stock: the approval did");
+
+  const other = await approved([[bag, 1]]);
+  const { code } = ok(await print(other._id));
+  assert.equal(ok(await scan(code, "stock2", key)).code, "APPROVED");
+  assert.equal(ok(await scan(code, "stock2", key)).code, "APPROVED", "the same scan, its answer lost, sent again");
+  assert.equal(refused(await scan(code, "patron", key), 409).code, "ALREADY_VERIFIED", "the key of somebody else");
+});
+
+test("everything done with a transfer is in the journal, under the name of who did it", async () => {
+  const bag = await product("Sac", 10);
+  const request = await approved([[bag, 2]]);
+  const { code } = ok(await print(request._id));
+  ok(await scan(code, "stock"));
+  refused(await scan(code, "stock2"), 409, "ALREADY_VERIFIED");
+  refused(await scan(code, "caisse"), 403);
+  await app.settle();
+  await flushAuditWrites();
+  const rows = await AuditLog.find({ action: /^transfer\./ }).sort({ at: 1, _id: 1 }).lean();
+  assert.deepEqual(rows.map((row) => `${row.userName} ${row.action} ${row.outcome}`).sort(), [
+    "caisse transfer.exit_confirm denied", "patron transfer.decision success", "stock transfer.exit_confirm success",
+    "stock transfer.receipt_print success", "stock transfer.request success", "stock2 transfer.exit_confirm failed",
+  ]);
+  const exits = rows.filter((row) => row.action === "transfer.exit_confirm" && row.outcome !== "denied");
+  assert.deepEqual(exits.map((row) => [row.userName, row.resourceId, row.details.summary.allowed, row.details.summary.controlledByRequester]).sort(), [["stock", request._id, true, true], ["stock2", request._id, false, undefined]]);
+  assert.ok(!JSON.stringify(rows).includes(code), "the code is not written in the journal");
 });
 
 test("stock sold in the meantime: nothing leaves at all, every missing article is named, the request waits", async () => {
@@ -154,7 +232,7 @@ test("administrators define the shops; a closed shop receives nothing new and ke
   ok(await call("PUT", `/shops/${shop._id}`, { isActive: false }, "patron"));
   assert.deepEqual(ok(await call("GET", "/shops", undefined, "stock")).data, []);
   assert.equal(ok(await call("GET", "/shops", undefined, "patron")).data[0].isActive, false);
-  refused(await ask([[bag, 1]]), 409, "SHOP_UNAVAILABLE");
+  refused(await ask([[bag, 1]], "stock2"), 409, "SHOP_UNAVAILABLE");
   assert.equal(ok(await decide(request._id, "approved")).data.shopName, "Mitwaba", "already asked: the administrator still decides");
   refused(await call("PUT", `/shops/${"a".repeat(24)}`, { isActive: true }, "patron"), 404);
   refused(await call("PUT", `/shops/${shop._id}`, { isActive: "oui" }, "patron"), 400);
@@ -198,7 +276,7 @@ test("a new role applies at once: old session closed, pages of the former role g
   const token = require("../../utils/generateToken")(user);
   const setRole = (role, who = "patron", id = String(user._id)) => app.api("PUT", `/users/${id}/role`, { role }, people[who]);
   const answer = ok(await setRole("inventory_manager"));
-  assert.deepEqual([answer.role, answer.permissions, answer.actionPermissions], ["inventory_manager", [], []]);
+  assert.deepEqual([answer.role, answer.access], ["inventory_manager", null]);
   assert.equal((await app.api("GET", "/stock-transfers", undefined, { token })).status, 401, "the session of the former role is over");
   const fresh = await User.findById(user._id);
   assert.equal(canAccessPage(fresh, "/"), true);

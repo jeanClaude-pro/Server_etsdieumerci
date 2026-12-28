@@ -31,7 +31,7 @@ const ACCESS = {
   "GET /users/me": SIGNED_IN, "GET /users": ADMIN, "POST /users": ADMIN,
   "PUT /users/:userId/username": SIGNED_IN, "PUT /users/:userId/profile": SIGNED_IN, // their own, through an approval (tested below)
   "PUT /users/:userId/phone": ADMIN, "PUT /users/:userId/details": ADMIN, "PUT /users/:userId/password": ADMIN, "PUT /users/:userId/role": ADMIN,
-  "PUT /users/:userId/status": ADMIN, "DELETE /users/:userId": ADMIN, "PUT /users/:userId/permissions": ADMIN, "PUT /users/:userId/actions": ADMIN,
+  "PUT /users/:userId/status": ADMIN, "DELETE /users/:userId": ADMIN, "PUT /users/:userId/access": ADMIN,
   "POST /users/:userId/revoke-sessions": ADMIN,
 
   "GET /products": SHOP, "GET /products/:id": SHOP, "GET /products/:id/stock-card": ADMIN, "POST /products": ADMIN,
@@ -70,7 +70,7 @@ const ACCESS = {
   "POST /cash-closings/:id/carry-forward": ADMIN, "POST /cash-closings/:id/withdraw": ADMIN, "POST /cash-closings/:id/adjust-opening": ADMIN,
 
   "GET /stock-transfers": EXIT, "GET /stock-transfers/shops": EXIT, "POST /stock-transfers/shops": ADMIN, "PUT /stock-transfers/shops/:id": ADMIN,
-  "GET /stock-transfers/products": ["inventory_manager"], "POST /stock-transfers": ["inventory_manager"], "POST /stock-transfers/:id/cancel": ["inventory_manager"],
+  "GET /stock-transfers/products": ["inventory_manager"], "POST /stock-transfers": ["inventory_manager"], "POST /stock-transfers/:id/receipt": EXIT, "POST /stock-transfers/exit/scan": EXIT,
   "POST /stock-transfers/:id/decision": ADMIN,
 
   "GET /creditors/selector": SHOP, "GET /creditors": ADMIN, "POST /creditors": ADMIN, "PUT /creditors/:id": ADMIN, "PATCH /creditors/:id/archive": ADMIN,
@@ -150,6 +150,67 @@ test("each role reaches its own endpoints and is refused by all the others", asy
       assert.ok(status < 500 || status === 503, `${endpoint} fails for ${role}: ${status}`);
     }
   }
+});
+
+// What each module, and each action in it, opens for a user it is given to.
+// Everything else must stay closed: opening "Articles" gives no sale.
+const cash = ["GET /entries", "GET /entries/:id", "GET /entries/:id/history", "GET /entries/stats/daily", "GET /entries/stats/summary", "GET /entries/category/:category",
+  "GET /entries/source/:source", "GET /entries/payment/:method", "GET /entries/user/me", "GET /entries/permissions/me"];
+const spent = ["GET /expenses", "GET /expenses/:id", "GET /expenses/:id/history", "GET /expenses/stats/summary", "GET /expenses/recipient/:phone", "GET /expenses/status/:status",
+  "GET /expenses/permissions/me", "GET /creditors/selector"];
+const catalogue = ["GET /products", "GET /products/:id"];
+const OPENS = {
+  "/": [...catalogue, "GET /customers/phone/:phone", "GET /sales/:id", "POST /print/receipt", "POST /print/stub"],
+  "/ sell": ["POST /sales", "GET /sales/:id/receipt-token"],
+  "/ price": [],
+  "/ transfer": ["GET /stock-transfers", "GET /stock-transfers/shops", "GET /stock-transfers/products", "POST /stock-transfers", "POST /stock-transfers/:id/receipt"],
+  "/entry": [...cash, "POST /entries"],
+  "/entryhistory": cash,
+  "/sortie": [...spent, "POST /expenses"],
+  "/sortiehistory": spent,
+  "/sortiehistory edit": ["PUT /expenses/:id"],
+  "/sortiehistory delete": ["DELETE /expenses/:id"],
+  "/sortiehistory print": ["POST /expenses/:id/receipt"],
+  "/rate": ["GET /exchange-rates/history"],
+  "/rate propose": ["POST /exchange-rates", "PUT /exchange-rates/:id", "PATCH /exchange-rates/:id/deactivate"],
+  "/sales": [...catalogue, "GET /customers/phone/:phone", "GET /sales", "GET /sales/scan-stats", "GET /sales/stats/daily", "GET /sales/expenses/all", "GET /sales/reservations/all",
+    "GET /sales/:id", "PATCH /sales/:id/complete", "PATCH /sales/:id/pending", "POST /print/receipt", "POST /print/stub"], // the last four are withdrawn: always 410
+  "/sales edit": ["PUT /sales/:id"],
+  "/sales print": ["GET /sales/:id/receipt-token"],
+  "/products": catalogue,
+  "/products create": ["POST /products", "POST /categories"],
+  "/products restock": [], // depends on the movement: next test
+  "/customers": ["GET /customers", "GET /customers/:id", "GET /customers/phone/:phone", "GET /customers/stats/top"],
+  "/payment-approval": ["GET /sales/:id", "POST /sales/receipt/approve"],
+  "/payment-approval expenses": ["POST /expenses/payout/scan"],
+  "/payment-verification": ["GET /sales/:id", "POST /sales/receipt/verify", "POST /stock-transfers/exit/scan"],
+  "/reports": ["GET /analytics/summary", "GET /analytics/cash-position", "GET /analytics/timeseries"],
+  "/reports/cash-closing": ["GET /cash-closings/today", "PUT /cash-closings/draft", "POST /cash-closings", "POST /cash-closings/:id/resubmit", "POST /cash-closings/:id/correction"],
+  "/remboursements": ["GET /creditors", "GET /creditors/:id/history", "GET /creditors/selector"],
+  "/remboursements create": ["POST /creditors"],
+  "/remboursements loan": ["POST /creditors/:id/loans"],
+};
+const OWN_ACCOUNT = ["PUT /users/:userId/username", "PUT /users/:userId/profile"];
+
+test("a module given to a user opens exactly its own endpoints, and each action exactly its own", async () => {
+  const { MODULES } = require("../../utils/accessCatalogue");
+  const grants = Object.entries(MODULES).flatMap(([module, actions]) => [[module, []], ...actions.map((action) => [module, [action]])]);
+  assert.deepEqual(grants.map(([module, actions]) => [module, ...actions].join(" ")).sort(), Object.keys(OPENS).sort());
+  const admin = await sessionOf("admin");
+  const user = String(people.staff._id);
+  const token = await sessionOf("staff"); // one session: each choice applies at once
+  for (const [module, actions] of grants) {
+    assert.equal(await call("PUT /users/:userId/access", admin, { access: [{ module, actions }] }, user), 200);
+    const open = new Set([...OPENS[module], ...(actions.length ? OPENS[`${module} ${actions[0]}`] : [])]);
+    const got = [];
+    for (const endpoint of endpoints.filter((one) => ACCESS[one] !== PUBLIC && ACCESS[one] !== SIGNED_IN && !OWN_ACCOUNT.includes(one))) {
+      const status = await call(endpoint, token);
+      assert.ok(status === 403 || status < 500 || status === 503, `${endpoint} fails with ${module} ${actions}: ${status}`);
+      if (status !== 403) got.push(endpoint);
+    }
+    assert.deepEqual(got.sort(), [...open].sort(), `${module} ${actions}`);
+  }
+  assert.equal(await call("PUT /users/:userId/access", admin, { access: null }, user), 200);
 });
 
 test("nobody but an administrator asks to change somebody else's account", async () => {
