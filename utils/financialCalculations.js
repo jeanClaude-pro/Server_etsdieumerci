@@ -6,8 +6,10 @@ function finiteAmount(value, fieldName) {
   return amount;
 }
 
-function calculateNetCash(salesRevenue, activeEntries, validatedExpenses) {
-  return finiteAmount(salesRevenue, "salesRevenue") +
+/** (Starting cash + sales + entries) − validated expenses. */
+function calculateNetCash(salesRevenue, activeEntries, validatedExpenses, openingCash = 0) {
+  return finiteAmount(openingCash, "openingCash") +
+    finiteAmount(salesRevenue, "salesRevenue") +
     finiteAmount(activeEntries, "activeEntries") -
     finiteAmount(validatedExpenses, "validatedExpenses");
 }

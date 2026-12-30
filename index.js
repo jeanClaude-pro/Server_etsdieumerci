@@ -179,6 +179,7 @@ app.use("/api/dashboard", require("./routes/dashboard"));
 app.use("/api/audit", require("./routes/audit"));
 app.use("/api/notifications", require("./routes/notifications"));
 app.use("/api/approvals", require("./routes/approvals"));
+app.use("/api/receipts", require("./routes/receipts"));
 app.use("/api/stock-transfers", require("./routes/stockTransfers"));
 // Health check (says nothing about the software behind it).
 app.get("/", (_req, res) => {

@@ -82,6 +82,7 @@ const ACCESS = {
   "POST /notifications/push/subscribe": ADMIN, "DELETE /notifications/push/subscribe": ADMIN, "GET /notifications/stream": ADMIN,
   "GET /notifications/:id/target": ADMIN, "PATCH /notifications/:id/read": ADMIN, "PATCH /notifications/:id/unread": ADMIN, "DELETE /notifications/:id": ADMIN,
 
+  "POST /receipts/lookup": ADMIN,
   "GET /settings/receipt": SIGNED_IN, "PUT /settings/receipt": ADMIN,
   "GET /audit": ADMIN, "PATCH /audit/:id/review": ADMIN, "ALL /audit": ADMIN, "ALL /audit/:id": ADMIN, // the journal cannot be written or deleted
 };

@@ -7,7 +7,7 @@ const authMiddleware = require("../middleware/auth");
 const { validateObjectIdParam } = require("../middleware/security");
 const { requireAdmin, requirePageAccess } = require("../utils/accessPolicy");
 const { requireAdminApproval } = require("../utils/changeRequests");
-const { addBusinessDays, businessDateStart, currentBusinessDate, nextBusinessDate, paginationMetadata, parsePagination } = require("../utils/queryHelpers");
+const { addBusinessDays, businessDateEnd, businessDateStart, currentBusinessDate, nextBusinessDate, paginationMetadata, parsePagination } = require("../utils/queryHelpers");
 const CashClosing = require("../models/CashClosing");
 const CashClosingEvent = require("../models/CashClosingEvent");
 const Entry = require("../models/Entry");
@@ -15,6 +15,7 @@ const ExchangeRate = require("../models/ExchangeRate");
 const Expense = require("../models/Expense");
 const service = require("../utils/cashClosing");
 const { OUTCOME_FILTERS, RESULT_EXPRESSION, withClosingResult } = require("../utils/closingResult");
+const { aggregatePeriod } = require("../utils/periodReport");
 const { countedCash } = require("../utils/countedCash");
 
 const router = express.Router();
@@ -150,7 +151,7 @@ router.post("/:id/correction", ...requireAdminApproval("closing.correction", cor
 const LIST_FIELDS = "businessDate status declaredBy declaredByName physicalCashUSD physicalCashFC normalizedPhysicalCashUSD " +
   "normalizedPhysicalCashFC theoreticalNetCashUSD expectedPhysicalCashUSD expectedPhysicalCashFC discrepancyUSD discrepancyFC nativeDiscrepancyUSD " +
   "nativeDiscrepancyFC currencySplitReliable outcome reviewRequired revision submittedAt validatedAt carryForwardStatus " +
-  "carryForwardBusinessDate withdrawnAt exchangeRateSnapshot.rate";
+  "carryForwardBusinessDate withdrawnAt exchangeRateSnapshot.rate calculationVersion breakdown.opening.usd";
 const SORTS = {
   date_desc: { businessDate: -1, _id: -1 },
   date_asc: { businessDate: 1, _id: 1 },
@@ -198,7 +199,7 @@ router.get("/", requireAdmin, handle(async (req, res) => {
     ]),
     CashClosing.countDocuments(filter),
   ]);
-  res.json({ success: true, today: currentBusinessDate(), data: data.map(withClosingResult), pagination: paginationMetadata(page, limit, total) });
+  res.json({ success: true, today: currentBusinessDate(), data: await Promise.all(data.map((row) => service.reportedNow(withClosingResult(row)))), pagination: paginationMetadata(page, limit, total) });
 }));
 
 router.get("/supervisors", requireAdmin, handle(async (_req, res) => {
@@ -215,18 +216,19 @@ router.get("/supervisors", requireAdmin, handle(async (_req, res) => {
 router.get("/counted", requireAdmin, handle(async (req, res) => {
   const { from, to } = req.query;
   if (typeof from !== "string" || typeof to !== "string") throw new service.ClosingError(400, "INVALID_FILTER", "Période invalide");
-  res.json({ success: true, data: await countedCash(from, to) });
+  res.json({ success: true, data: await countedCash(from, to, service.reportedNow) });
 }));
 
 // Whole reconciliation of one day. Compares the frozen figures with the day
 // as it stands now, so a change made since the closing is always shown.
 router.get("/:id", requireAdmin, handle(async (req, res) => {
   const { closing, figures } = await service.recheckClosing(req.params.id);
-  const [events, entries, correctionPending] = await Promise.all([
+  const [events, entries, correctionPending, report] = await Promise.all([
     CashClosingEvent.find({ closing: closing._id }).sort({ at: -1, _id: -1 }).limit(100).lean(),
     Entry.find({ classification: "CASH_CARRY_FORWARD", "carryForward.closing": closing._id })
       .select("entryId status enteredAmount enteredCurrency carryForward createdAt").sort({ _id: 1 }).lean(),
     service.hasPendingCorrection(closing._id),
+    aggregatePeriod({ $gte: businessDateStart(closing.businessDate), $lte: businessDateEnd(closing.businessDate) }),
   ]);
   const today = currentBusinessDate();
   const destinationDate = nextBusinessDate(closing.businessDate);
@@ -235,6 +237,9 @@ router.get("/:id", requireAdmin, handle(async (req, res) => {
     success: true,
     today,
     closing,
+    // The same amounts as under "Rapports" for that day, whatever changed since the count.
+    reported: service.reported(closing, figures),
+    report,
     live: {
       theoreticalNetCashUSD: figures.netCash.netUSD,
       expectedNativeUSD: figures.physical.expectedUSD,

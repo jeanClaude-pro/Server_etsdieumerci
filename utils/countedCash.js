@@ -6,7 +6,8 @@
 //   closing (gap) = cash counted − net cash (utils/closingResult.js)
 //
 // The net cash is not the content of the drawer: it covers all payment
-// methods and ignores the money already there in the morning. The steps below
+// methods. It includes the money already there in the morning, except in the
+// closings made before calculationVersion 3, where the step "opening" says so. The steps below
 // say where the gap comes from, to the cent:
 //   gap = opening − other payment methods ± payments confirmed another day
 //         ± exchange rate + what nothing recorded explains (unexplained).
@@ -23,7 +24,8 @@ function dayView(closing) {
   const usd = (key) => parts[key]?.usd || 0;
   const netCashUSD = closing.theoreticalNetCashUSD || 0;
   const expectedUSD = closing.expectedPhysicalCashUSD || 0;
-  const openingUSD = usd("opening");
+  // Only the part of the morning's cash that the net cash does not contain.
+  const openingUSD = round2(usd("opening") - (parts.netCash?.opening || 0)) + 0;
   const otherMethodsUSD = round2(-(usd("nonCashSales") + usd("nonCashEntries") - usd("nonCashExpenses"))) + 0;
   const rateUSD = closing.rateValuationUSD || 0;
   return {
@@ -55,13 +57,15 @@ function dayView(closing) {
   };
 }
 
-async function countedCash(from, to) {
+/** `asReported`: puts a closing at the figures of the reports (utils/cashClosing.js). */
+async function countedCash(from, to, asReported) {
   businessDateStart(from);
   businessDateStart(to);
   if (from > to) throw new Error("Start date must be before or equal to end date");
   // closingKey is the day itself for an official closing: drafts never match.
   const closings = await CashClosing.find({ closingKey: { $gte: from, $lte: to } }).sort({ businessDate: -1 }).lean();
-  const days = closings.map((closing) => dayView(withClosingResult(closing)));
+  const days = [];
+  for (const closing of closings) days.push(dayView(await asReported(withClosingResult(closing))));
   // A rejected count is wrong by decision: shown, never added up.
   const counted = days.filter((day) => day.status !== "rejected");
   const sum = (pick) => round2(counted.reduce((total, day) => total + pick(day), 0)) + 0;

@@ -40,6 +40,8 @@ async function start(t, role) {
     const { $gte, $lte } = filter.closingKey;
     return { sort: () => ({ lean: async () => rows.filter((row) => row.businessDate >= $gte && row.businessDate <= $lte) }) };
   });
+  // The live figures have their own tests (startingCash.test.js).
+  t.mock.method(require("../utils/cashClosing"), "reportedNow", async (closing) => closing);
   const app = express();
   app.use(preventNoSqlInjection);
   app.use("/api/cash-closings", require("../routes/cashClosings"));

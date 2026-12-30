@@ -418,9 +418,24 @@ test("carry-forward posts the counted cash, in dollars, as the next day's openin
   assert.equal(await NotificationOutbox.countDocuments({ type: "cash.carried_forward" }), 1);
 
   const list = (await app.api("GET", `/entries?date=${D2}`, undefined, admin)).body;
-  assert.equal(list.data.length, 1, "visible in the entries module");
-  assert.equal(list.summary.totalAmount, 0, "but not new money");
-  assert.deepEqual([list.summary.openingCash.count, list.summary.openingCash.amount], [1, 4000]);
+  assert.deepEqual([list.data.length, list.pagination.totalRecords, list.summary.totalAmount], [0, 0, 0], "never in the history of entries");
+  const report = await summary(`date=${D2}`);
+  assert.deepEqual([report.openingCash, report.totalEntries, report.netCash], [4000, 0, 4000], "the starting budget of the day, counted as money in");
+  assert.equal((await summary(`from=${D1}&to=${D2}`)).netCash, 5000, "and never twice");
+});
+
+test("validating can open the chosen day in one step; nothing opens before", async () => {
+  await entry(300);
+  const { closing: { id } } = ok(await submit(cash(300)), 201);
+  assert.equal(await Entry.countDocuments({ classification: "CASH_CARRY_FORWARD" }), 0);
+  assert.equal((await summary(`date=${D2}`)).netCash, 0, "not validated: counted nowhere");
+  refused(await act(id, "validate", { cash: "carry" }, cashier), 403);
+  refused(await act(id, "validate", { cash: "later" }), 400, "INVALID_CHOICE");
+  refused(await act(id, "validate", { cash: "carry", destinationDate: D1 }), 400, "INVALID_DESTINATION");
+  assert.equal((await CashClosing.findById(id)).status, "submitted", "refused as a whole");
+  const { closing } = ok(await act(id, "validate", { cash: "carry", destinationDate: D3 }));
+  assert.deepEqual([closing.status, closing.carryForwardStatus, closing.carryForwardBusinessDate], ["validated", "carried_forward", D3]);
+  assert.deepEqual([(await summary(`date=${D2}`)).netCash, (await summary(`date=${D3}`)).netCash], [0, 300]);
 });
 
 test("a late carry-forward goes to the right day, not to today", async () => {
@@ -504,7 +519,7 @@ test("cash of several days can open the same day, only knowingly", async () => {
   assert.equal(trail.find((event) => event.type === "carried_forward").reason, "Week-end regroupé");
   app.at(D3, "18:00");
   const { closing } = await detail(ok(await submit(cash(140)), 201).closing.id);
-  assert.deepEqual([closing.breakdown.opening.usd, closing.expectedPhysicalCashUSD, closing.discrepancyUSD], [140, 140, 140]);
+  assert.deepEqual([closing.breakdown.opening.usd, closing.expectedPhysicalCashUSD, closing.discrepancyUSD], [140, 140, 0]);
   assert.equal((await position(`from=${D1}&to=${D3}`)).closingCash, 140);
 });
 
@@ -560,7 +575,7 @@ test("a wrong day chosen on the calendar is corrected, and both days follow", as
   assert.equal((await detail(next)).closing.reviewRequired, true);
   ok(await act(next, "reconcile", { reason: "Ouverture remise au bon jour" }));
   const { closing: revised } = await detail(next);
-  assert.deepEqual([revised.expectedPhysicalCashUSD, revised.discrepancyUSD], [100, 100]);
+  assert.deepEqual([revised.expectedPhysicalCashUSD, revised.discrepancyUSD], [100, 0]);
 });
 
 test("a failure in the middle leaves nothing behind", async (t) => {
@@ -640,7 +655,7 @@ test("a destination already closed needs an explicit, justified confirmation", a
   refused(await act(next, "validate"), 409, "REVIEW_REQUIRED");
   ok(await act(next, "reconcile", { reason: "Ouverture reportée" }));
   const { closing: revised } = await detail(next);
-  assert.deepEqual([revised.expectedPhysicalCashUSD, revised.discrepancyUSD], [100, 100]);
+  assert.deepEqual([revised.expectedPhysicalCashUSD, revised.discrepancyUSD], [100, 0]);
 });
 
 test("a day that needs review cannot be carried forward", async () => {
@@ -748,8 +763,8 @@ test("three days, end to end: the same money is counted once in every report", a
   await spend(500);
   const second = await closed(cash(5500));
   const { closing: day2 } = await detail(second);
-  assert.deepEqual([day2.breakdown.opening.usd, day2.expectedPhysicalCashUSD, day2.outcome, day2.theoreticalNetCashUSD], [4000, 5500, "surplus", 1500]);
-  assert.equal(day2.discrepancyUSD, 4000, "counted 5 500 − net cash 1 500");
+  assert.deepEqual([day2.breakdown.opening.usd, day2.expectedPhysicalCashUSD, day2.outcome, day2.theoreticalNetCashUSD], [4000, 5500, "balanced", 5500]);
+  assert.equal(day2.discrepancyUSD, 0, "counted 5 500 − net cash (4 000 at the start + 2 000 − 500)");
 
   for (const query of [`from=${D1}&to=${D2}`, "from=2027-03-01&to=2027-03-07", "year=2027&month=3", "year=2027"]) {
     const report = await summary(query);
@@ -769,9 +784,9 @@ test("three days, end to end: the same money is counted once in every report", a
   ok(await act(second, "carry-forward"));
   app.at(D3, "17:00");
   const third = await closed(cash(5450));
-  assert.deepEqual([(await detail(third)).closing.outcome, (await detail(third)).closing.discrepancyUSD], ["surplus", 5450]);
+  assert.deepEqual([(await detail(third)).closing.outcome, (await detail(third)).closing.discrepancyUSD], ["shortage", -50]);
   const { data: { days: [last] } } = ok(await app.api("GET", `/cash-closings/counted?from=${D3}&to=${D3}`, undefined, admin));
-  assert.deepEqual([last.gapUSD, last.openingUSD, last.unexplainedUSD], [5450, 5500, -50]);
+  assert.deepEqual([last.gapUSD, last.openingUSD, last.unexplainedUSD], [-50, 0, -50]);
   app.at("2027-03-04", "09:00");
   ok(await act(third, "carry-forward"));
   const week = await position("from=2027-03-01&to=2027-03-04");
@@ -799,7 +814,7 @@ test("money given on another day than its validation explains both closings and 
   await Expense.updateOne({ _id: late._id }, { $set: { payout: { status: "paid", issue: 1, paidAt: when(D2, "11:00") } } });
   app.at(D2, "18:00");
   const { closing: tuesday } = await detail(await closed(cash(70)));
-  assert.deepEqual([tuesday.outcome, tuesday.discrepancyUSD, tuesday.breakdown.earlierHandedOver.nativeUSD, tuesday.breakdown.toHandOver.count], ["surplus", 70, 30, 0], "counted 70 − net cash 0");
+  assert.deepEqual([tuesday.outcome, tuesday.discrepancyUSD, tuesday.breakdown.earlierHandedOver.nativeUSD, tuesday.breakdown.toHandOver.count], ["shortage", -30, 30, 0], "counted 70 − 100 at the start: the 30 given today");
   assert.equal((await detail(first)).closing.reviewRequired, false, "a scan is not a change of the day before");
   assert.equal((await today()).receiptsToScan, 0);
 });

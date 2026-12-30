@@ -15,7 +15,8 @@ const {
   calculateNetCash,
   percentChange,
 } = require("../utils/financialCalculations");
-const { EXTERNAL_ENTRY_MATCH } = require("../utils/entryClassification");
+const { EXTERNAL_ENTRY_MATCH, openingMatch } = require("../utils/entryClassification");
+const { aggregatePeriod } = require("../utils/periodReport");
 const { computeCashFigures, periodPosition } = require("../utils/cashFlow");
 const {
   VALID_SALE_MATCH,
@@ -56,141 +57,6 @@ function chartConfiguration(timeframe, currentRange) {
     };
   }
   return { unit: "month", start: currentRange.$gte };
-}
-
-async function aggregatePeriod(createdAt) {
-  const saleMatch = { ...VALID_SALE_MATCH, createdAt };
-  const [salesResult, entryResult, expenseResult] = await Promise.all([
-    Sale.aggregate([
-      { $match: saleMatch },
-      {
-        $facet: {
-          metrics: [{
-            $group: {
-              _id: null,
-              totalSales: { $sum: 1 },
-              totalRevenue: { $sum: "$total" },
-              reservations: { $sum: { $cond: [{ $eq: ["$type", "reservation"] }, 1, 0] } },
-            },
-          }],
-          customerCount: [
-            {
-              $match: {
-                $or: [
-                  { customerId: { $ne: null } },
-                  { "customer.phone": { $nin: [null, ""] } },
-                ],
-              },
-            },
-            {
-              $group: {
-                _id: { $ifNull: ["$customerId", "$customer.phone"] },
-              },
-            },
-            { $count: "total" },
-          ],
-          products: [
-            ...saleLineStages(),
-            {
-              $group: {
-                _id: { productId: "$items.productId", name: "$items.name" },
-                quantity: { $sum: "$items.quantity" },
-                revenue: { $sum: "$_line.revenue" },
-              },
-            },
-            { $sort: { quantity: -1, revenue: -1 } },
-          ],
-          units: [
-            ...saleLineStages(),
-            { $group: { _id: null, ...lineAccumulators() } },
-          ],
-          productCount: [
-            { $unwind: "$items" },
-            { $group: { _id: "$items.productId" } },
-            { $count: "total" },
-          ],
-          customers: [
-            { $match: { isWalkIn: { $ne: true }, customerId: { $ne: null } } },
-            {
-              $group: {
-                _id: "$customerId",
-                name: { $last: "$customer.name" },
-                purchases: { $sum: 1 },
-                totalSpent: { $sum: "$total" },
-              },
-            },
-            { $sort: { totalSpent: -1 } },
-            { $limit: 5 },
-          ],
-          paymentMethods: [
-            { $group: { _id: "$paymentMethod", count: { $sum: 1 }, amount: { $sum: "$total" } } },
-            { $sort: { amount: -1 } },
-          ],
-        },
-      },
-    ]).allowDiskUse(true),
-    Entry.aggregate([
-      // Opening cash carried forward is not new money: never in this total.
-      { $match: { createdAt, status: "active", ...EXTERNAL_ENTRY_MATCH } },
-      { $group: { _id: null, count: { $sum: 1 }, amount: { $sum: "$amount" } } },
-    ]),
-    Expense.aggregate([
-      { $match: { createdAt } },
-      {
-        $facet: {
-          validated: [
-            { $match: { status: "validated" } },
-            { $group: { _id: null, count: { $sum: 1 }, amount: { $sum: "$amount" } } },
-          ],
-          statuses: [
-            { $group: { _id: "$status", count: { $sum: 1 }, amount: { $sum: "$amount" } } },
-          ],
-        },
-      },
-    ]),
-  ]);
-
-  const salesFacet = salesResult[0] || {};
-  const sales = salesFacet.metrics?.[0] || {
-    totalSales: 0,
-    totalRevenue: 0,
-    reservations: 0,
-  };
-  const entries = entryResult[0] || { count: 0, amount: 0 };
-  const expenseFacet = expenseResult[0] || {};
-  const validatedExpenses = expenseFacet.validated?.[0] || { count: 0, amount: 0 };
-
-  return {
-    totalSales: sales.totalSales,
-    totalRevenue: sales.totalRevenue,
-    reservationCount: sales.reservations,
-    totalCustomers: salesFacet.customerCount?.[0]?.total || 0,
-    totalProducts: salesFacet.productCount?.[0]?.total || 0,
-    totalEntries: entries.amount,
-    entryCount: entries.count,
-    totalValidatedExpenses: validatedExpenses.amount,
-    validatedExpenseCount: validatedExpenses.count,
-    netCash: calculateNetCash(
-      sales.totalRevenue,
-      entries.amount,
-      validatedExpenses.amount
-    ),
-    unitsSold: Number(salesFacet.units?.[0]?.unitsSold) || 0,
-    averageTicket: sales.totalSales > 0 ? sales.totalRevenue / sales.totalSales : 0,
-    topProducts: (salesFacet.products || []).map((item) => ({
-      productId: item._id.productId || null,
-      name: item._id.name || "Article inconnu",
-      quantity: item.quantity,
-      revenue: item.revenue,
-    })),
-    topCustomers: (salesFacet.customers || []).map((item) => ({
-      name: item.name || "Client inconnu",
-      purchases: item.purchases,
-      totalSpent: item.totalSpent,
-    })),
-    paymentMethods: salesFacet.paymentMethods || [],
-    expenseStatuses: expenseFacet.statuses || [],
-  };
 }
 
 async function aggregateDebt(range) {
@@ -285,6 +151,7 @@ router.get("/summary", async (req, res) => {
           totalRevenue: previous.totalRevenue,
           totalValidatedExpenses: previous.totalValidatedExpenses,
           totalEntries: previous.totalEntries,
+          openingCash: previous.openingCash,
           netCash: previous.netCash,
           averageTicket: previous.averageTicket,
         },
@@ -301,8 +168,8 @@ router.get("/summary", async (req, res) => {
 });
 
 // GET /api/analytics/cash-position?from=&to= — physical cash of the period:
-// opening balance (first day only) + movements = closing balance. Beside the
-// net cash of /summary, whose definition does not change.
+// opening balance (first day only) + movements = closing balance. Banknotes
+// only, beside the net cash of /summary, which covers every payment method.
 router.get("/cash-position", async (req, res) => {
   try {
     const range = buildTimeframeFilter(req.query).createdAt;
@@ -413,7 +280,7 @@ router.get("/timeseries", async (req, res) => {
     }
     const bucket = bucketExpression("$createdAt", granularity);
 
-    const [salesRows, expenseRows, entryRows] = await Promise.all([
+    const [salesRows, expenseRows, entryRows, openingRows] = await Promise.all([
       Sale.aggregate([
         { $match: { ...VALID_SALE_MATCH, createdAt: range } },
         { $set: { _bucket: bucket } },
@@ -437,6 +304,11 @@ router.get("/timeseries", async (req, res) => {
         { $match: { createdAt: range, status: "active", ...EXTERNAL_ENTRY_MATCH } },
         { $group: { _id: bucket, entries: { $sum: "$amount" } } },
       ]),
+      // Same money as in /summary, in the bucket of the day it opens.
+      Entry.aggregate([
+        { $match: { createdAt: range, status: "active", ...openingMatch(from) } },
+        { $group: { _id: "$carryForward.destinationBusinessDate", opening: { $sum: "$amount" } } },
+      ]),
     ]);
 
     const facet = salesRows[0] || {};
@@ -445,11 +317,17 @@ router.get("/timeseries", async (req, res) => {
     const lines = byKey(facet.lines);
     const expenses = byKey(expenseRows);
     const entries = byKey(entryRows);
+    const openings = new Map();
+    for (const { _id: day, opening } of openingRows) {
+      const key = granularity === "hour" ? `${day}T00` : granularity === "week" ? mondayOf(day) : granularity === "month" ? day.slice(0, 7) : day;
+      openings.set(key, (openings.get(key) || 0) + opening);
+    }
 
     const points = keys.map((key) => {
       const sale = sales.get(key) || {};
       const expense = expenses.get(key) || {};
       const revenue = Number(sale.revenue) || 0;
+      const openingCash = openings.get(key) || 0;
       const entryAmount = Number(entries.get(key)?.entries) || 0;
       return {
         key,
@@ -458,7 +336,8 @@ router.get("/timeseries", async (req, res) => {
         unitsSold: Number(lines.get(key)?.unitsSold) || 0,
         validatedExpenses: Number(expense.validated) || 0,
         entries: entryAmount,
-        netCash: revenue + entryAmount - (Number(expense.validated) || 0),
+        openingCash,
+        netCash: calculateNetCash(revenue, entryAmount, Number(expense.validated) || 0, openingCash),
       };
     });
 

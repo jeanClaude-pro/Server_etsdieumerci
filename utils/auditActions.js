@@ -24,6 +24,7 @@ const CATALOGUE = [
   ["POST", "/api/sales/receipt/verify", "receipt.verify_exit", "receipts"],
   ["POST", "/api/sales/receipt-control/admin-mark-complete", "receipt.admin_override", "receipts"],
   ["GET", "/api/sales/:id/receipt-token", "receipt.token_read", "receipts"],
+  ["POST", "/api/receipts/lookup", "receipt.lookup", "receipts"],
   ["POST", "/api/print/receipt", "receipt.print", "receipts"],
   ["POST", "/api/print/stub", "receipt.print_stub", "receipts"],
 

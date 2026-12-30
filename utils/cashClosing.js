@@ -142,6 +142,21 @@ const sameFigures = (closing, figures) =>
   Math.abs(closing.expectedNativeUSD - figures.physical.expectedUSD) < 0.005 &&
   closing.expectedNativeFC === figures.physical.expectedFC;
 
+/**
+ * The closing with the figures of the day as the reports show them now: what
+ * administrators see. The record keeps the figures of the count until an
+ * administrator revises it (reconcileClosing).
+ */
+function reported(closing, figures) {
+  if (sameFigures(closing, figures)) return closing;
+  const rate = closing.exchangeRateSnapshot.rate;
+  const expected = expectedFields(figures, rate);
+  return { ...closing, ...expected, ...compare(closing, expected, rate) };
+}
+
+/** Same, for the lists: only a closing marked "to review" can differ. */
+const reportedNow = async (closing) => (closing.reviewRequired ? reported(closing, await dayFigures(closing.businessDate)) : closing);
+
 const SNAPSHOT_FIELDS = [
   "physicalCashUSD", "physicalCashFC", "observations", "status", "normalizedPhysicalCashUSD", "normalizedPhysicalCashFC",
   "theoreticalNetCashUSD", "expectedPhysicalCashUSD", "expectedPhysicalCashFC", "expectedNativeUSD", "expectedNativeFC",
@@ -427,7 +442,17 @@ async function recheckRecent(limit = 31) {
 const reviewFirst = () => new ClosingError(409, "REVIEW_REQUIRED",
   "Les ventes, entrées ou dépenses de ce jour ont changé depuis la clôture : révisez d'abord le rapprochement");
 
-async function validateClosing(ctx, id) {
+/**
+ * Validation by an administrator. With `cash: "carry"` the counted money becomes,
+ * in the same transaction, the starting cash of the next day or of
+ * `destinationDate`; with "taken" it leaves the shop. Never before: cash that no
+ * administrator validated opens no day and is counted nowhere.
+ */
+async function validateClosing(ctx, id, body = {}) {
+  const cash = body?.cash;
+  if (cash !== undefined && cash !== "carry" && cash !== "taken") {
+    throw new ClosingError(400, "INVALID_CHOICE", "Choix invalide pour l'argent de la caisse");
+  }
   await recheckClosing(id);
   return runTransaction(async (session) => {
     const closing = await load(id, session);
@@ -442,6 +467,8 @@ async function validateClosing(ctx, id) {
       carryForwardStatus: "eligible",
     }, session);
     await addEvent(updated, "validated", ctx, { after: snapshotOf(updated) }, session);
+    if (cash === "carry") return postOpening(ctx, updated, body, session);
+    if (cash === "taken") return markTaken(ctx, updated, body, session);
     return updated;
   });
 }
@@ -596,46 +623,70 @@ async function settleOnce(id, done, work) {
   }
 }
 
+/** Writes the starting cash of the chosen day. The closing is already validated. */
+async function postOpening(ctx, closing, body, session) {
+  const destination = parseDestination(closing, body.destinationDate);
+  const reason = await confirmDestination(closing, destination, body, session);
+  const now = new Date();
+  const entries = openingEntries({ closing, declared: closing, destination, sequence: 1, ctx, now });
+  const created = entries.length ? await Entry.create(entries, { session, ordered: true }) : [];
+  const updated = await change(closing, {
+    carryForwardStatus: "carried_forward",
+    carryForwardEntryIds: created.map((entry) => entry._id),
+    carryForwardBusinessDate: destination,
+    carriedForwardUSD: closing.physicalCashUSD,
+    carriedForwardFC: closing.physicalCashFC,
+    carriedForwardBy: ctx.user._id,
+    carriedForwardByName: ctx.user.username,
+    carriedForwardAt: now,
+  }, session);
+  await markDestinationForReview(destination, session);
+  await addEvent(updated, "carried_forward", ctx, {
+    reason,
+    after: {
+      destinationBusinessDate: destination,
+      physicalCashUSD: closing.physicalCashUSD,
+      physicalCashFC: closing.physicalCashFC,
+      entryIds: created.map((entry) => entry.entryId),
+    },
+  }, session);
+  await enqueueNotification("cash.carried_forward", {
+    resourceId: closing._id,
+    occurrence: "carry",
+    params: { businessDate: closing.businessDate, destinationDate: destination, actor: ctx.user.username },
+    actor: ctx.user._id,
+  }, { session });
+  return updated;
+}
+
 /**
  * Posts the validated physical cash as the opening cash of the next day, or
  * of the day chosen. Cash first marked as taken can be put back this way.
  */
 function carryForward(ctx, id, body = {}) {
-  return settleOnce(id, "carried_forward", async (session) => {
-    const closing = await loadForSettlement(id, session);
-    const destination = parseDestination(closing, body.destinationDate);
-    const reason = await confirmDestination(closing, destination, body, session);
-    const now = new Date();
-    const entries = openingEntries({ closing, declared: closing, destination, sequence: 1, ctx, now });
-    const created = entries.length ? await Entry.create(entries, { session, ordered: true }) : [];
-    const updated = await change(closing, {
-      carryForwardStatus: "carried_forward",
-      carryForwardEntryIds: created.map((entry) => entry._id),
-      carryForwardBusinessDate: destination,
-      carriedForwardUSD: closing.physicalCashUSD,
-      carriedForwardFC: closing.physicalCashFC,
-      carriedForwardBy: ctx.user._id,
-      carriedForwardByName: ctx.user.username,
-      carriedForwardAt: now,
-    }, session);
-    await markDestinationForReview(destination, session);
-    await addEvent(updated, "carried_forward", ctx, {
-      reason,
-      after: {
-        destinationBusinessDate: destination,
-        physicalCashUSD: closing.physicalCashUSD,
-        physicalCashFC: closing.physicalCashFC,
-        entryIds: created.map((entry) => entry.entryId),
-      },
-    }, session);
-    await enqueueNotification("cash.carried_forward", {
-      resourceId: closing._id,
-      occurrence: "carry",
-      params: { businessDate: closing.businessDate, destinationDate: destination, actor: ctx.user.username },
-      actor: ctx.user._id,
-    }, { session });
-    return updated;
-  });
+  return settleOnce(id, "carried_forward", async (session) => postOpening(ctx, await loadForSettlement(id, session), body, session));
+}
+
+async function markTaken(ctx, closing, body, session) {
+  const note = typeof body?.note === "string" ? body.note.trim().slice(0, 500) : "";
+  const updated = await change(closing, {
+    carryForwardStatus: "withdrawn",
+    withdrawnBy: ctx.user._id,
+    withdrawnByName: ctx.user.username,
+    withdrawnAt: new Date(),
+    withdrawalNote: note,
+  }, session);
+  await addEvent(updated, "withdrawn", ctx, {
+    reason: note,
+    after: { physicalCashUSD: closing.physicalCashUSD, physicalCashFC: closing.physicalCashFC },
+  }, session);
+  await enqueueNotification("cash.withdrawn", {
+    resourceId: closing._id,
+    occurrence: "withdraw",
+    params: { businessDate: closing.businessDate, actor: ctx.user.username },
+    actor: ctx.user._id,
+  }, { session });
+  return updated;
 }
 
 /**
@@ -643,30 +694,12 @@ function carryForward(ctx, id, body = {}) {
  * It is neither an expense nor a loss, so no financial total changes.
  */
 function withdrawCash(ctx, id, body = {}) {
-  const note = typeof body?.note === "string" ? body.note.trim().slice(0, 500) : "";
   return settleOnce(id, "withdrawn", async (session) => {
     const closing = await loadForSettlement(id, session);
     if (closing.carryForwardStatus === "carried_forward") {
       throw new ClosingError(409, "ALREADY_CARRIED", "La caisse a déjà été reportée : utilisez l'ajustement de la caisse d'ouverture");
     }
-    const updated = await change(closing, {
-      carryForwardStatus: "withdrawn",
-      withdrawnBy: ctx.user._id,
-      withdrawnByName: ctx.user.username,
-      withdrawnAt: new Date(),
-      withdrawalNote: note,
-    }, session);
-    await addEvent(updated, "withdrawn", ctx, {
-      reason: note,
-      after: { physicalCashUSD: closing.physicalCashUSD, physicalCashFC: closing.physicalCashFC },
-    }, session);
-    await enqueueNotification("cash.withdrawn", {
-      resourceId: closing._id,
-      occurrence: "withdraw",
-      params: { businessDate: closing.businessDate, actor: ctx.user.username },
-      actor: ctx.user._id,
-    }, { session });
-    return updated;
+    return markTaken(ctx, closing, body, session);
   });
 }
 
@@ -755,6 +788,8 @@ module.exports = {
   correctionKey,
   hasPendingCorrection,
   load,
+  reported,
+  reportedNow,
   outcomeOf,
   parseDeclaration,
   parseReason,

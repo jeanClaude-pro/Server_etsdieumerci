@@ -46,6 +46,8 @@ test("authenticated entry is saved, searchable, and included in analytics", asyn
     const selected = matches(pipeline[0].$match);
     const amount = selected.reduce((sum, row) => sum + row.amount, 0);
     if (pipeline[1].$facet) return [{ totals: [{ totalAmount: amount, activeAmount: amount, activeCount: selected.length }], categories: [], sources: [], paymentMethods: [] }];
+    // The starting cash of the day, asked for on its own line.
+    if (pipeline[0].$match.classification === "CASH_CARRY_FORWARD") return [];
     assert.equal(pipeline[1].$group.amount.$sum, "$amount");
     return [{ count: selected.length, amount }];
   });

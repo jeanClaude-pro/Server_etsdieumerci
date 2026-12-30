@@ -10,7 +10,7 @@ const { limitHistoryToToday, limitRecordToToday } = require("../utils/historySco
 const { requestKeyOf, withoutRequestKey } = require("../utils/requestKey");
 const { normalizeAmountSnapshot } = require("../utils/salePricing");
 const { UNSUPPORTED_PAYMENT_METHOD, salePaymentMethod } = require("../utils/paymentMethods");
-const { CARRY_FORWARD, EXTERNAL_ENTRY_MATCH, isCarryForward } = require("../utils/entryClassification");
+const { EXTERNAL_ENTRY_MATCH, isCarryForward } = require("../utils/entryClassification");
 const {
   buildTimeframeFilter: buildBusinessTimeframeFilter,
   paginationMetadata,
@@ -204,8 +204,8 @@ router.get("/", authMiddleware, requirePageAccess("/entry", "/entryhistory"), li
       createdBy
     } = req.query;
     
-    // Build the main filter object
-    const filter = {};
+    // The starting cash of a day is no entry: this list never holds it.
+    const filter = { ...EXTERNAL_ENTRY_MATCH };
     
     // 1. Apply timeframe filter (priority order handled in buildTimeframeFilter)
     try {
@@ -279,8 +279,7 @@ router.get("/", authMiddleware, requirePageAccess("/entry", "/entryhistory"), li
         { $match: filter },
         {
           $facet: {
-            // New money only. The opening cash has its own line.
-            totals: [{ $match: EXTERNAL_ENTRY_MATCH }, {
+            totals: [{
               $group: {
                 _id: null,
                 totalAmount: { $sum: "$amount" },
@@ -290,24 +289,15 @@ router.get("/", authMiddleware, requirePageAccess("/entry", "/entryhistory"), li
                 deletedAmount: { $sum: { $cond: [{ $eq: ["$status", "deleted"] }, "$amount", 0] } },
               },
             }],
-            categories: [{ $match: EXTERNAL_ENTRY_MATCH }, {
+            categories: [{
               $group: { _id: "$category", count: { $sum: 1 }, amount: { $sum: "$amount" } },
             }],
-            sources: [{ $match: EXTERNAL_ENTRY_MATCH }, {
+            sources: [{
               $group: { _id: "$source", count: { $sum: 1 }, amount: { $sum: "$amount" } },
             }],
-            paymentMethods: [{ $match: EXTERNAL_ENTRY_MATCH }, {
+            paymentMethods: [{
               $group: { _id: "$paymentMethod", count: { $sum: 1 }, amount: { $sum: "$amount" } },
             }],
-            openingCash: [
-              { $match: { classification: CARRY_FORWARD, status: "active" } },
-              { $sort: { createdAt: 1 } },
-              // Over several days only the first opening is a balance of the
-              // period; the next ones are the same money again.
-              { $group: { _id: "$createdAt", count: { $sum: 1 }, amount: { $sum: "$amount" } } },
-              { $sort: { _id: 1 } },
-              { $limit: 1 },
-            ],
           },
         },
       ]),
@@ -361,12 +351,7 @@ router.get("/", authMiddleware, requirePageAccess("/entry", "/entryhistory"), li
         },
         categories: totals.categories,
         sources: totals.sources,
-        paymentMethods: totals.paymentMethods,
-        openingCash: {
-          count: facet.openingCash?.[0]?.count || 0,
-          amount: facet.openingCash?.[0]?.amount || 0,
-          since: facet.openingCash?.[0]?._id || null
-        }
+        paymentMethods: totals.paymentMethods
       },
       filtersApplied: {
         status: status || 'default (active only)',

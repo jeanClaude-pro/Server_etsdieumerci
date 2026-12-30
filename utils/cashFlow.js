@@ -1,9 +1,10 @@
 // Cash figures of a period, computed by the database.
 //
 // Two different questions, never mixed:
-//   netCash   "trésorerie nette" — the existing report formula, unchanged:
-//             (valid sales + entries) − validated expenses, all payment
-//             methods, by record date. Amounts in USD.
+//   netCash   "trésorerie nette" — the formula of the reports:
+//             (starting cash + valid sales + entries) − validated expenses, all
+//             payment methods, by record date. Amounts in USD. The starting
+//             cash comes from closings validated by an administrator only.
 //   physical  the banknotes that should be in the drawer:
 //             opening cash + cash sales received + cash entries
 //             − validated cash expenses, kept in USD and FC separately.
@@ -23,7 +24,8 @@ const { businessDateOf, businessDateStart } = require("./queryHelpers");
 const { CARRY_FORWARD, EXTERNAL_ENTRY_MATCH } = require("./entryClassification");
 
 // 2: the closing is the counted cash − the net cash (utils/closingResult.js).
-const CALCULATION_VERSION = 2;
+// 3: the net cash includes the starting cash of the day.
+const CALCULATION_VERSION = 3;
 const ZERO = Object.freeze({ count: 0, usd: 0, nativeUSD: 0, nativeFC: 0 });
 
 const IS_CASH = { $eq: [{ $ifNull: ["$paymentMethod", "cash"] }, "cash"] };
@@ -128,7 +130,14 @@ function openingPipeline(range) {
   return [
     { $match: { status: "active", createdAt: range, classification: CARRY_FORWARD } },
     { $set: RECORD_AMOUNTS },
-    { $group: { ...totals, _id: "$carryForward.destinationBusinessDate" } },
+    {
+      $group: {
+        ...totals,
+        _id: "$carryForward.destinationBusinessDate",
+        // Same rule as openingMatch (utils/entryClassification.js).
+        fromBefore: { $sum: { $cond: [{ $lt: ["$carryForward.sourceBusinessDate", businessDateOf(range.$gte)] }, "$_usd", 0] } },
+      },
+    },
     { $sort: { _id: 1 } },
   ];
 }
@@ -221,14 +230,16 @@ async function computeCashFigures(range, { session } = {}) {
   // the period is cash the period's own movements already contain.
   const first = openingDays.find((row) => row._id === businessDateOf(range.$gte));
   const opening = first ? line([first]) : { ...ZERO };
+  const startingCash = openingDays.reduce((sum, row) => sum + (row.fromBefore || 0), 0);
   const movement = (key) => cashSales[key] + cashEntries[key] - cashExpenses[key];
 
   return {
     netCash: {
+      opening: round2(startingCash),
       sales: round2(recorded.usd),
       entries: round2(entries.usd),
       expenses: round2(expenses.usd),
-      netUSD: round2(calculateNetCash(recorded.usd, entries.usd, expenses.usd)),
+      netUSD: round2(calculateNetCash(recorded.usd, entries.usd, expenses.usd, startingCash)),
     },
     physical: {
       opening: clean(opening),
