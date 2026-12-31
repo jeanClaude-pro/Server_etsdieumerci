@@ -6,14 +6,13 @@
 //
 // Each entry defines:
 //   category   — groups events in the notification centre and filters
-//   priority   — high | normal | low (push urgency, grouping, retention)
+//   priority   — high | normal | low (push urgency, grouping)
 //   resource   — the business record the notification points to
 //   push       — whether a device notification is appropriate
 //   dedupe     — what makes two occurrences "the same event"
 //                 "resource": one notification per record
 //                 "occurrence": one per occurrence id given by the caller
 //                 "cooldown": at most one per record per cooldownMs
-//   unreadRetentionDays — optional shorter retention for unread items
 //   params     — the only parameter names kept (short display values)
 //
 // Translation keys are derived from the type: notifications.events.<type>.title
@@ -141,7 +140,7 @@ const EVENTS = {
   },
   "cash.entry_restored": {
     category: "finance", priority: "low", resource: "entry", push: false, dedupe: "occurrence",
-    params: ["entryId", "actor"], unreadRetentionDays: 30,
+    params: ["entryId", "actor"],
   },
 
   // One consolidated notification per declaration: it carries the outcome
@@ -161,13 +160,13 @@ const EVENTS = {
   },
   "cash.carried_forward": {
     category: "finance", priority: "low", resource: "cashClosing", push: false, dedupe: "occurrence",
-    params: ["businessDate", "destinationDate", "actor"], unreadRetentionDays: 30,
+    params: ["businessDate", "destinationDate", "actor"],
   },
 
   // ---------------------------------------------------------------- debts
   "debt.creditor_created": {
     category: "debts", priority: "low", resource: "creditor", push: false, dedupe: "resource",
-    params: ["creditorName", "actor"], unreadRetentionDays: 30,
+    params: ["creditorName", "actor"],
   },
   "debt.recorded": {
     category: "debts", priority: "normal", resource: "creditor", push: true, dedupe: "occurrence",
@@ -205,7 +204,7 @@ const EVENTS = {
   },
   "inventory.product_reactivated": {
     category: "inventory", priority: "low", resource: "product", push: false, dedupe: "occurrence",
-    params: ["productName", "actor"], unreadRetentionDays: 30,
+    params: ["productName", "actor"],
   },
 
   // --------------------------------------------- payment & exit control
@@ -251,7 +250,7 @@ const EVENTS = {
   },
   "config.receipt_settings_changed": {
     category: "administration", priority: "low", resource: "settings", push: false, dedupe: "occurrence",
-    params: ["actor"], unreadRetentionDays: 30,
+    params: ["actor"],
   },
 };
 

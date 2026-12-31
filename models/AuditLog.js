@@ -3,7 +3,8 @@ const mongoose = require("mongoose");
 // Append-only security journal. One document per user action reaching the API
 // (every mutation, every refused request, every login attempt and a few
 // sensitive reads). The application never edits the recorded facts; an
-// administrator can only attach a review note to an entry.
+// administrator can only attach a review note to an entry. Entries are deleted
+// at the end of their day (utils/auditRetention.js).
 const SEVERITIES = ["info", "warning", "critical"];
 
 const auditLogSchema = new mongoose.Schema(
@@ -48,12 +49,6 @@ auditLogSchema.index({ severity: 1, at: -1 });
 auditLogSchema.index({ category: 1, at: -1 });
 auditLogSchema.index({ action: 1, at: -1 });
 auditLogSchema.index({ ip: 1, action: 1, at: -1 });
-
-// Optional retention: AUDIT_RETENTION_DAYS=365 removes entries older than a year.
-const retentionDays = Number.parseInt(process.env.AUDIT_RETENTION_DAYS, 10);
-if (Number.isInteger(retentionDays) && retentionDays > 0) {
-  auditLogSchema.index({ at: 1 }, { expireAfterSeconds: retentionDays * 86400, name: "audit_retention" });
-}
 
 const AuditLog = mongoose.models.AuditLog || mongoose.model("AuditLog", auditLogSchema);
 

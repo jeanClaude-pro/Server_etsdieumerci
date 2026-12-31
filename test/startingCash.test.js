@@ -9,7 +9,7 @@ const { once } = require("node:events");
 const express = require("express");
 const mongoose = require("mongoose");
 const { Query, aggregate, updateOne } = require("mingo");
-const { mockSessionStore, tokenFor } = require("./helpers/auth");
+const { reportsHeaders, mockSessionStore, tokenFor } = require("./helpers/auth");
 const CashClosing = require("../models/CashClosing");
 const CashClosingEvent = require("../models/CashClosingEvent");
 const ChangeRequest = require("../models/ChangeRequest");
@@ -73,7 +73,7 @@ async function serve(t, role = "admin") {
   t.after(() => server.close());
   return async (method, path, body) => {
     const response = await fetch(`http://127.0.0.1:${server.address().port}/api${path}`, {
-      method, headers: { Authorization: `Bearer ${tokenFor(id)}`, "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}),
+      method, headers: { ...reportsHeaders(tokenFor(id)), "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}),
     });
     return { status: response.status, body: await response.json() };
   };

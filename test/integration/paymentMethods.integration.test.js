@@ -118,10 +118,11 @@ test("dollars and francs keep the rate of the day they were recorded", async () 
   await sell("cash", { usd: 100, fc: 280000 });
   await sell("mpesa", { usd: 50, fc: 140000 });
   app.at(DAY, "12:00");
-  await ExchangeRate.create({ rate: 3000, createdBy: admin, effectiveFrom: new Date() });
+  const { _id: later } = await ExchangeRate.create({ rate: 3000, createdBy: admin, effectiveFrom: new Date() });
   const sales = await Sale.find().sort({ total: 1 }).lean();
   assert.deepEqual(sales.map((sale) => [sale.total, sale.exchangeRate, sale.items[0].enteredCurrency]), [[50, RATE, "FC"], [100, RATE, "FC"]]);
   for (const query of PERIODS) assert.equal((await report(query)).netCash, 150, query);
+  await ExchangeRate.deleteOne({ _id: later }); // the next tests sell at RATE
 });
 
 test("old expenses recorded as M-Pesa are found, counted once and not rewritten", async () => {

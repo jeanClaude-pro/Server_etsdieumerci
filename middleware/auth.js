@@ -1,6 +1,7 @@
 const User = require("../models/User");
 const RevokedToken = require("../models/RevokedToken");
 const { verifyToken } = require("../utils/generateToken");
+const { isSessionIdle } = require("../utils/sessionActivity");
 
 function reject(res, message = "Authentication required") {
   return res.status(401).json({ code: "SESSION_INVALID", message });
@@ -8,8 +9,9 @@ function reject(res, message = "Authentication required") {
 
 // Every protected request is decided here, on the server: the token must be
 // correctly signed, unexpired, not logged out, issued for the user's current
-// session generation, and the account must still exist and be active.
-async function authMiddleware(req, res, next) {
+// session generation, used within the last five minutes, and the account must
+// still exist and be active.
+async function authenticate(req, res, next, { evenIdle = false } = {}) {
   const authHeader = req.header("Authorization");
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     return res.status(401).json({ message: "Authentication required" });
@@ -30,10 +32,12 @@ async function authMiddleware(req, res, next) {
 
   let user;
   let revoked;
+  let idle;
   try {
-    [user, revoked] = await Promise.all([
+    [user, revoked, idle] = await Promise.all([
       User.findById(decoded.id),
       RevokedToken.exists({ jti: decoded.jti }),
+      evenIdle ? false : isSessionIdle(decoded),
     ]);
   } catch (error) {
     if (error?.name === "CastError") return reject(res);
@@ -44,6 +48,10 @@ async function authMiddleware(req, res, next) {
   if (!user || revoked) return reject(res);
   if ((Number(decoded.v) || 0) !== (Number(user.tokenVersion) || 0)) return reject(res);
 
+  if (idle) {
+    return res.status(401).json({ code: "SESSION_IDLE", message: "Session fermée après 5 minutes sans activité." });
+  }
+
   if (!user.isActive) {
     // 401 (not 403) so the app ends the session at once instead of staying
     // open on a disabled account.
@@ -52,7 +60,7 @@ async function authMiddleware(req, res, next) {
   }
 
   req.user = user;
-  req.auth = { jti: decoded.jti, exp: decoded.exp };
+  req.auth = { jti: decoded.jti, exp: decoded.exp, iat: decoded.iat };
   // Validating or rejecting an expense is the administrator's decision alone.
   req.user.canValidate = user.role === "admin";
   req.user.isAdmin = user.role === "admin";
@@ -61,5 +69,9 @@ async function authMiddleware(req, res, next) {
 
   next();
 }
+
+const authMiddleware = (req, res, next) => authenticate(req, res, next);
+/** Logout only: a session left unused may still be closed for good. */
+authMiddleware.evenIdle = (req, res, next) => authenticate(req, res, next, { evenIdle: true });
 
 module.exports = authMiddleware;

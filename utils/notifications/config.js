@@ -43,8 +43,6 @@ function loadNotificationConfig(env = process.env) {
 
   const config = {
     enabled: bool(env.NOTIFICATIONS_ENABLED, true),
-    readRetentionMs: read("NOTIFICATION_READ_RETENTION_DAYS", 30, { min: 1, max: 365 }) * DAY_MS,
-    unreadRetentionMs: read("NOTIFICATION_UNREAD_RETENTION_DAYS", 90, { min: 1, max: 365 }) * DAY_MS,
     maxPerAdmin: read("NOTIFICATION_MAX_PER_ADMIN", 1000, { min: 50, max: 10000 }),
     pageSize: read("NOTIFICATION_PAGE_SIZE", 20, { min: 5, max: 50 }),
     maxPageSize: read("NOTIFICATION_MAX_PAGE_SIZE", 50, { min: 10, max: 100 }),

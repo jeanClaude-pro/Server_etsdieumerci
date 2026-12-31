@@ -37,7 +37,10 @@ async function startIntegrationApp(dbName) {
   await once(server, "listening");
   const base = `http://127.0.0.1:${server.address().port}/api`;
   const generateToken = require("../../utils/generateToken");
+  const { issueReportsAccess } = require("../../utils/reportsAccess");
   const User = require("../../models/User");
+  // Their figures also require the password typed again (reportsAccess.integration.test.js).
+  const REPORTS = /^\/(analytics\/|cash-closings\/counted)/;
 
   let address = "10.1.0.1";
   const from = (ip) => { address = ip; };
@@ -47,7 +50,8 @@ async function startIntegrationApp(dbName) {
     const token = who?.token ?? (who ? generateToken(await User.findById(who)) : null);
     const response = await fetch(`${base}${path}`, {
       method,
-      headers: { "Content-Type": "application/json", "X-Forwarded-For": address, ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": address, ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(token && REPORTS.test(path) ? { "X-Reports-Access": issueReportsAccess(generateToken.verifyToken(token)) } : {}), ...headers },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     return { status: response.status, headers: response.headers, body: await response.json().catch(() => ({})) };

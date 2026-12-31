@@ -13,6 +13,8 @@ const notificationStateSchema = new mongoose.Schema(
     rev: { type: Number, default: 0, min: 0 },
     // Instance that made the last change (multi-instance stream relay).
     origin: { type: String, default: null, maxlength: 64 },
+    // Business day (YYYY-MM-DD) whose clean start was announced (startNewDay).
+    day: { type: String, default: null, maxlength: 10 },
     prefs: {
       pushEnabled: { type: Boolean, default: true },
       // Categories whose events do not produce a device notification.

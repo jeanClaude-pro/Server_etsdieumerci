@@ -11,6 +11,7 @@ process.env.RECEIPT_TOKEN_ENCRYPTION_KEY = process.env.RECEIPT_TOKEN_ENCRYPTION_
 
 const LiveCounter = require("../models/LiveCounter");
 const RevokedToken = require("../models/RevokedToken");
+const SessionActivity = require("../models/SessionActivity");
 const Sale = require("../models/Sale");
 const liveChanges = require("../middleware/liveChanges");
 const { hashReceiptToken } = require("../utils/receiptTokenCrypto");
@@ -26,6 +27,7 @@ async function start(t) {
     .map(([name, role]) => [name, { _id: oid(), username: name, role }]));
   installFakeNotificationDb(t, { users: Object.values(people) });
   t.mock.method(RevokedToken, "exists", async () => null);
+  t.mock.method(SessionActivity, "findOne", () => ({ select: () => ({ lean: async () => null }) }));
   const sales = [];
   const named = (sale) => {
     if (!sale) return null;

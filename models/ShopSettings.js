@@ -16,6 +16,18 @@ const shopSettingsSchema = new mongoose.Schema(
       type: String,
       default: "Merci pour votre confiance ! À bientôt.",
     },
+    // Message of a season, printed on the receipts from `start` to `end`
+    // included (business days). After the last day it disappears by itself.
+    festive: {
+      enabled: { type: Boolean, default: true },
+      start: { type: String, default: "2026-11-10" },
+      end: { type: String, default: "2027-01-15" },
+      title: { type: String, default: "★ JOYEUX NOËL ★" },
+      subtitle: { type: String, default: "ET BONNE ANNÉE !" },
+      wishes: { type: String, default: "Nos meilleurs vœux" },
+      year: { type: String, default: "2027" },
+      message: { type: String, default: "Que cette nouvelle année vous apporte joie, santé et prospérité !" },
+    },
   },
   { timestamps: true }
 );

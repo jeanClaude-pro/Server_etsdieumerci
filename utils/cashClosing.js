@@ -136,9 +136,12 @@ function expectedFields(figures, rate) {
   };
 }
 
-// Same business result as the frozen one?
-const sameFigures = (closing, figures) =>
-  Math.abs(closing.theoreticalNetCashUSD - figures.netCash.netUSD) < 0.005 &&
+// Same net cash as in the reports? Nothing else decides whether a closing is
+// still right: closing = counted cash − net cash.
+const sameNetCash = (closing, figures) => Math.abs(closing.theoreticalNetCashUSD - figures.netCash.netUSD) < 0.005;
+
+// The content of the drawer only explains the closing, on the reports page.
+const sameDrawer = (closing, figures) =>
   Math.abs(closing.expectedNativeUSD - figures.physical.expectedUSD) < 0.005 &&
   closing.expectedNativeFC === figures.physical.expectedFC;
 
@@ -148,7 +151,7 @@ const sameFigures = (closing, figures) =>
  * administrator revises it (reconcileClosing).
  */
 function reported(closing, figures) {
-  if (sameFigures(closing, figures)) return closing;
+  if (sameNetCash(closing, figures)) return closing;
   const rate = closing.exchangeRateSnapshot.rate;
   const expected = expectedFields(figures, rate);
   return { ...closing, ...expected, ...compare(closing, expected, rate) };
@@ -400,11 +403,18 @@ async function correctClosing(ctx, id, body) {
  * frozen values; if the day returns to the same figures the mark is removed.
  */
 async function recheckClosing(id) {
-  const closing = await load(id);
+  let closing = await load(id);
   const figures = await dayFigures(closing.businessDate);
-  const drifted = !sameFigures(closing, figures);
-  if (drifted === closing.reviewRequired) return { closing, figures };
+  const drifted = !sameNetCash(closing, figures);
   try {
+    // A payment confirmed or a payment method corrected: the net cash of the
+    // reports did not move, so there is nothing to review. The explanation follows.
+    if (!drifted && !sameDrawer(closing, figures)) {
+      const { rate } = closing.exchangeRateSnapshot;
+      const expected = expectedFields(figures, rate);
+      closing = await change(closing, { ...expected, ...compare(closing, expected, rate) });
+    }
+    if (drifted === closing.reviewRequired) return { closing, figures };
     const updated = await runTransaction(async (session) => {
       const next = await change(closing, { reviewRequired: drifted, reviewDetectedAt: drifted ? new Date() : null }, session);
       await addEvent(next, drifted ? "review_required" : "review_cleared", null, {
@@ -498,7 +508,7 @@ async function reconcileClosing(ctx, id, body) {
     const closing = await load(id, session);
     const rate = closing.exchangeRateSnapshot.rate;
     const figures = await dayFigures(closing.businessDate, session);
-    if (sameFigures(closing, figures)) {
+    if (sameNetCash(closing, figures)) {
       throw new ClosingError(409, "NOTHING_TO_RECONCILE", "Les montants théoriques n'ont pas changé depuis la clôture");
     }
     const expected = expectedFields(figures, rate);

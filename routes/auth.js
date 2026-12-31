@@ -9,7 +9,9 @@ const generateToken = require("../utils/generateToken");
 const { rateLimit, ipKeyGenerator } = require("express-rate-limit");
 const authMiddleware = require("../middleware/auth");
 const { normalizePhone } = require("../utils/phone");
-const { asList, effectiveAccess, requirePageAccess } = require("../utils/accessPolicy");
+const { asList, canAccessPage, effectiveAccess, requirePageAccess } = require("../utils/accessPolicy");
+const { issueReportsAccess } = require("../utils/reportsAccess");
+const { IDLE_LIMIT_MS, recordUse } = require("../utils/sessionActivity");
 const { consumePasswordAttempt } = require("../utils/securityThrottle");
 const {
   BCRYPT_ROUNDS,
@@ -39,6 +41,17 @@ const loginLimiter = rateLimit({
     const identifier = email || normalizePhone(req.body?.phone) || "unknown";
     return `${ipKeyGenerator(req.ip)}:${identifier.slice(0, 254)}`;
   },
+  message: { message: "Too many login attempts. Please try again later." },
+});
+
+// The same address trying many accounts, a few times each.
+const loginAddressLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 100,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => ipKeyGenerator(req.ip),
   message: { message: "Too many login attempts. Please try again later." },
 });
 
@@ -80,7 +93,7 @@ router.post("/register", (_req, res) => {
   });
 });
 
-router.post("/login", loginLimiter, async (req, res) => {
+router.post("/login", loginAddressLimiter, loginLimiter, async (req, res) => {
   try {
     let { email, password } = req.body || {};
     email = typeof email === "string" ? email.trim().toLowerCase() : "";
@@ -141,9 +154,33 @@ router.get("/session", sessionLimiter, authMiddleware, (req, res) => {
   return res.json({ user: safeUser(req.user), expiresAt: req.auth.exp ? req.auth.exp * 1000 : null });
 });
 
+// Per person, not per address: a whole shop shares one connection.
+const activityLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => String(req.user._id),
+  message: { message: "Too many requests. Please try again later." },
+});
+
+// The app was really used, `idleMs` milliseconds ago. A session already ended
+// is refused by authMiddleware: nothing sent here can revive it.
+router.post("/activity", authMiddleware, activityLimiter, async (req, res) => {
+  const idleMs = req.body?.idleMs;
+  if (!Number.isFinite(idleMs) || idleMs < 0 || idleMs > IDLE_LIMIT_MS) return res.status(400).json({ message: "Invalid request" });
+  try {
+    await recordUse(req.auth, new Date(Date.now() - idleMs));
+    return res.json({ success: true });
+  } catch (error) {
+    console.error("Session activity error:", error?.name || "Error");
+    return res.status(503).json({ message: "Service temporarily unavailable" });
+  }
+});
+
 // Ends THIS session on the server: the token stops working immediately,
 // even if someone copied it.
-router.post("/logout", sessionLimiter, authMiddleware, async (req, res) => {
+router.post("/logout", sessionLimiter, authMiddleware.evenIdle, async (req, res) => {
   try {
     // Five minutes without use: the app logs out by itself.
     const inactive = req.body?.reason === "inactivity";
@@ -178,21 +215,21 @@ router.post("/logout-all", sessionLimiter, authMiddleware, async (req, res) => {
 });
 
 // Re-confirms the signed-in user's password before a sensitive screen or
-// document (reports, official PDF). Issues no token and changes nothing.
-const verifyPasswordLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 10,
-  standardHeaders: true,
-  legacyHeaders: false,
-  skipSuccessfulRequests: true,
-  message: { message: "Too many attempts. Please try again later." },
-});
-
-router.post("/verify-password", authMiddleware, verifyPasswordLimiter, async (req, res) => {
+// document (reports, official PDF). Opens no session; for the reports, the
+// answer carries the proof their figures require (utils/reportsAccess.js).
+router.post("/verify-password", sessionLimiter, authMiddleware, async (req, res) => {
   try {
     const password = typeof req.body?.password === "string" ? req.body.password : "";
     if (!password || password.length > 128) {
       return res.status(400).json({ verified: false, message: "Missing password" });
+    }
+    // Counted per account as well as per address, in the database: a stolen
+    // session cannot be used to guess the password.
+    const attempt = await consumePasswordAttempt(req.user._id, ipKeyGenerator(req.ip));
+    if (!attempt.allowed) {
+      const { retryAfterSeconds } = attempt;
+      res.set("Retry-After", String(retryAfterSeconds));
+      return res.status(429).json({ verified: false, code: "TOO_MANY_ATTEMPTS", message: "Too many attempts. Please try again later.", retryAfterSeconds });
     }
     const user = await User.findById(req.user._id).select("+password");
     const verified = Boolean(user && user.isActive && await verifyPassword(password, user.password));
@@ -202,7 +239,9 @@ router.post("/verify-password", authMiddleware, verifyPasswordLimiter, async (re
       return res.status(422).json({ verified: false, message: "Invalid password" });
     }
     res.locals.audit = { summary: { purpose: String(req.body?.purpose || "").slice(0, 40) } };
-    return res.json({ verified: true });
+    await attempt.succeeded();
+    const opensReports = req.body?.purpose === "reports" && canAccessPage(user, "/reports");
+    return res.json({ verified: true, ...(opensReports ? { reportsAccess: issueReportsAccess(req.auth) } : {}) });
   } catch (error) {
     console.error("Password verification error:", error?.name || "Error");
     return res.status(500).json({ verified: false, message: "Internal server error" });

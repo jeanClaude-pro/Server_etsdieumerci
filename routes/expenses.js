@@ -8,6 +8,7 @@ const { requireAction, requireAdmin, requirePageAccess } = require("../utils/acc
 const { limitHistoryToToday, limitRecordToToday } = require("../utils/historyScope");
 const { publicError, sendEmail } = require("../utils/emailService");
 const { requestKeyOf, withoutRequestKey } = require("../utils/requestKey");
+const { RATE_CHANGED, usesCurrentRate } = require("../utils/currentRate");
 const { normalizeAmountSnapshot } = require("../utils/salePricing");
 const { UNSUPPORTED_PAYMENT_METHOD, expensePaymentFilter, expensePaymentMethod } = require("../utils/paymentMethods");
 const { calculateValidationRate } = require("../utils/financialCalculations");
@@ -739,6 +740,8 @@ router.post("/", authMiddleware, requirePageAccess("/sortie"), async (req, res) 
     const recorded = () => Expense.findOne({ requestedBy: req.user._id, requestKey });
     const previous = requestKey ? await recorded() : null;
     if (previous) return res.status(200).json(previous);
+
+    if (!(await usesCurrentRate(amountSnapshot.exchangeRate))) return res.status(409).json(RATE_CHANGED);
 
     // Generate unique expense ID
     const expenseId = `EXP-${Date.now()}-${Math.random()

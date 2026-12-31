@@ -12,6 +12,7 @@ const mongoose = require("mongoose");
 const { rateLimit } = require("express-rate-limit");
 const authMiddleware = require("../middleware/auth");
 const RevokedToken = require("../models/RevokedToken");
+const { isSessionIdle } = require("../utils/sessionActivity");
 const User = require("../models/User");
 const PushSubscription = require("../models/PushSubscription");
 const Sale = require("../models/Sale");
@@ -257,17 +258,19 @@ router.get("/stream", streamLimiter, async (req, res) => {
 
   const jti = req.auth?.jti;
   const expiresAtMs = req.auth?.exp ? req.auth.exp * 1000 : null;
+  const session = req.auth;
   const tokenVersion = Number(req.user.tokenVersion) || 0;
 
   // The stream ends as soon as the session or the admin role ends.
   const revalidate = setInterval(async () => {
     try {
       if (expiresAtMs && Date.now() >= expiresAtMs) return hub.close(stream, "expired");
-      const [user, revoked] = await Promise.all([
+      const [user, revoked, idle] = await Promise.all([
         User.findById(userId).select("role isActive tokenVersion").lean(),
         jti ? RevokedToken.exists({ jti }) : null,
+        jti ? isSessionIdle(session) : false,
       ]);
-      if (!user || user.role !== "admin" || !user.isActive || revoked ||
+      if (!user || user.role !== "admin" || !user.isActive || revoked || idle ||
         (Number(user.tokenVersion) || 0) !== tokenVersion) {
         hub.close(stream, "revoked");
       }

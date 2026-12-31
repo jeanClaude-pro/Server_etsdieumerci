@@ -1,9 +1,10 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const express = require("express");
-const { tokenFor: sessionToken, mockSessionStore } = require("./helpers/auth");
+const { reportsHeaders, tokenFor: sessionToken, mockSessionStore } = require("./helpers/auth");
 const { once } = require("node:events");
 const Entry = require("../models/Entry");
+const ExchangeRate = require("../models/ExchangeRate");
 const User = require("../models/User");
 const Sale = require("../models/Sale");
 const Expense = require("../models/Expense");
@@ -55,6 +56,7 @@ test("authenticated entry is saved, searchable, and included in analytics", asyn
   t.mock.method(Expense, "aggregate", async () => []);
   t.mock.method(Loan, "aggregate", async () => []);
   t.mock.method(Creditor, "aggregate", async () => []);
+  t.mock.method(ExchangeRate, "getCurrentRate", async () => ({ rate: 2850 }));
   mockSessionStore(t);
   const app = express();
   app.use(express.json());
@@ -76,7 +78,7 @@ test("authenticated entry is saved, searchable, and included in analytics", asyn
   assert.equal(saved.paymentMethod, "transfer");
   assert.equal(saved.amount, 12000 / 2850);
   assert.equal(saved.enteredAmount, 12000);
-  const adminHeaders = { ...headers, Authorization: `Bearer ${sessionToken(adminId)}` };
+  const adminHeaders = { ...headers, ...reportsHeaders(sessionToken(adminId)) };
   for (const search of [saved.entryId, "Alice (shop)", "+243123", "Investissement"]) {
     const response = await fetch(`${base}/entries?date=2026-09-28&search=${encodeURIComponent(search)}`, { headers: adminHeaders });
     assert.equal(response.status, 200);
@@ -101,6 +103,11 @@ test("authenticated entry is saved, searchable, and included in analytics", asyn
   for (const invalid of [{ source: {} }, { category: " " }, { enteredAmount: -1 }, { exchangeRate: 0 }, { receivedFrom: { name: " ", phone: "+243123" } }, { receivedFrom: undefined }]) {
     const response = await fetch(`${base}/entries`, { method: "POST", headers, body: JSON.stringify({ ...body, ...invalid }) });
     assert.equal(response.status, 400);
+  }
+  // The rate is the server's: another one, sent by an old page or by hand, records nothing.
+  for (const exchangeRate of [28.5, 2849, 1e9]) {
+    const response = await fetch(`${base}/entries`, { method: "POST", headers, body: JSON.stringify({ ...body, exchangeRate }) });
+    assert.deepEqual([response.status, (await response.json()).code], [409, "RATE_CHANGED"]);
   }
   assert.equal(rows.length, 1);
 });

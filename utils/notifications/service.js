@@ -16,8 +16,8 @@ const NotificationState = require("../../models/NotificationState");
 const NotificationOutbox = require("../../models/NotificationOutbox");
 const PushSubscription = require("../../models/PushSubscription");
 const User = require("../../models/User");
-const { businessDateEnd, businessDateStart } = require("../queryHelpers");
-const { notificationConfig, DAY_MS } = require("./config");
+const { businessDateEnd, businessDateOf, businessDateStart } = require("../queryHelpers");
+const { notificationConfig } = require("./config");
 const {
   CATEGORIES,
   PRIORITIES,
@@ -41,10 +41,12 @@ function setWorkerPoke(fn) {
   pokeWorker = typeof fn === "function" ? fn : () => {};
 }
 
-function unreadRetentionMs(definition, config = notificationConfig()) {
-  const days = definition?.unreadRetentionDays;
-  return days ? Math.min(days * DAY_MS, config.unreadRetentionMs) : config.unreadRetentionMs;
-}
+// Notifications live for one business day, read or not: each day starts with
+// none. The business records and the requests waiting for approval are kept.
+const dayStart = (now = new Date()) => businessDateStart(businessDateOf(now));
+const dayEnd = (now = new Date()) => businessDateEnd(businessDateOf(now));
+/** Those of today: the others are gone for every reader, deleted or not yet. */
+const ofToday = (now = new Date()) => ({ createdAt: { $gte: dayStart(now) }, expiresAt: { $gt: now } });
 
 function toClientItem(doc) {
   return {
@@ -97,7 +99,7 @@ async function bumpRevision(userId) {
 }
 
 async function unreadCount(userId, now = new Date()) {
-  return Notification.countDocuments({ recipient: userId, readAt: null, expiresAt: { $gt: now } });
+  return Notification.countDocuments({ recipient: userId, readAt: null, ...ofToday(now) });
 }
 
 /** Authoritative unread count with the revision it belongs to. */
@@ -113,6 +115,26 @@ async function announceChange(userId, detail = {}) {
   const unread = await unreadCount(userId);
   hub.publish(userId, "sync", { rev, unread, ...detail });
   return { rev, unread };
+}
+
+/**
+ * First run of a business day: deletes the notifications of the days before,
+ * then tells every administrator once, so that an open bell goes back to zero.
+ * Safe with several server instances and after a restart.
+ */
+async function startNewDay(now = new Date()) {
+  const day = businessDateOf(now);
+  const { deletedCount = 0 } = await Notification.deleteMany({ createdAt: { $lt: dayStart(now) } });
+  const states = await NotificationState.find({ day: { $ne: day } }).select("user").lean();
+  for (const { user } of states) {
+    const state = await NotificationState.findOneAndUpdate(
+      { user, day: { $ne: day } },
+      { $set: { day, origin: hub.INSTANCE_ID }, $inc: { rev: 1 } },
+      { returnDocument: "after", projection: { rev: 1 } }
+    ).lean();
+    if (state) hub.publish(user, "sync", { rev: state.rev, unread: await unreadCount(user), newDay: true });
+  }
+  return { day, deleted: deletedCount };
 }
 
 // --------------------------------------------------------------- enqueue
@@ -242,7 +264,7 @@ async function fanOut(job, config = notificationConfig()) {
   const recipients = await eligibleRecipients(job.actor);
   if (!recipients.length) return [];
   const now = new Date();
-  const expiresAt = new Date(now.getTime() + unreadRetentionMs(definition, config));
+  const expiresAt = dayEnd(now);
   const params = cleanParams(job.type, job.params);
   const docs = recipients.map(({ _id }) => ({
     recipient: _id,
@@ -353,7 +375,8 @@ async function deliverPushes(job, fanned, config = notificationConfig()) {
         { endpoint: subscription.endpoint, keys: subscription.keys },
         payload,
         {
-          ttlSeconds: high ? 24 * 3600 : 12 * 3600,
+          // A phone switched on tomorrow must not ring for today.
+          ttlSeconds: Math.ceil((dayEnd().getTime() - Date.now()) / 1000),
           urgency: high ? "high" : "normal",
           topic: high ? undefined : `c-${definition.category}`,
         }
@@ -502,25 +525,17 @@ function parseListQuery(query = {}, config = notificationConfig()) {
 
 async function listNotifications(userId, options) {
   const now = new Date();
-  const filter = { recipient: userId, expiresAt: { $gt: now } };
+  const filter = { recipient: userId, ...ofToday(now) };
   if (options.status === "unread") filter.readAt = null;
   if (options.status === "read") filter.readAt = { $ne: null };
   if (options.category) filter.category = options.category;
   if (options.priority) filter.priority = options.priority;
-  if (options.from || options.to) {
-    filter.createdAt = {};
-    if (options.from) filter.createdAt.$gte = options.from;
-    if (options.to) filter.createdAt.$lte = options.to;
-  }
+  if (options.from > filter.createdAt.$gte) filter.createdAt.$gte = options.from;
+  if (options.to) filter.createdAt.$lte = options.to;
   if (options.cursor) {
     const { createdAt, id } = options.cursor;
+    // Beside the date filter, not instead of it.
     filter.$or = [{ createdAt: { $lt: createdAt } }, { createdAt, _id: { $lt: id } }];
-    if (filter.createdAt) {
-      // Keep the date filter and the cursor together.
-      filter.$and = [{ createdAt: filter.createdAt }, { $or: filter.$or }];
-      delete filter.createdAt;
-      delete filter.$or;
-    }
   }
   const docs = await Notification.find(filter)
     .sort({ createdAt: -1, _id: -1 })
@@ -539,21 +554,21 @@ async function listNotifications(userId, options) {
 async function findOwn(userId, id) {
   const _id = toObjectId(id);
   if (!_id) return null;
-  return Notification.findOne({ _id, recipient: userId, expiresAt: { $gt: new Date() } })
+  return Notification.findOne({ _id, recipient: userId, ...ofToday() })
     .select(PUBLIC_FIELDS)
     .lean();
 }
 
 // ------------------------------------------------------ centre (writes)
 
-async function markRead(userId, id, config = notificationConfig()) {
+async function markRead(userId, id) {
   const doc = await findOwn(userId, id);
   if (!doc) return null;
   if (doc.readAt) return { ...(await syncState(userId)), item: toClientItem(doc), changed: false };
   const now = new Date();
   const updated = await Notification.findOneAndUpdate(
     { _id: doc._id, recipient: userId, readAt: null },
-    { $set: { readAt: now, expiresAt: new Date(now.getTime() + config.readRetentionMs) } },
+    { $set: { readAt: now } },
     { returnDocument: "after", projection: PUBLIC_FIELDS }
   ).lean();
   if (!updated) return { ...(await syncState(userId)), item: toClientItem({ ...doc, readAt: now }), changed: false };
@@ -561,20 +576,13 @@ async function markRead(userId, id, config = notificationConfig()) {
   return { ...sync, item: toClientItem(updated), changed: true };
 }
 
-async function markUnread(userId, id, config = notificationConfig()) {
+async function markUnread(userId, id) {
   const doc = await findOwn(userId, id);
   if (!doc) return null;
   if (!doc.readAt) return { ...(await syncState(userId)), item: toClientItem(doc), changed: false };
-  const definition = eventDefinition(doc.type);
-  const now = Date.now();
-  // Keeps the item visible for at least a week even if it is old.
-  const expiresAt = new Date(Math.max(
-    new Date(doc.createdAt).getTime() + unreadRetentionMs(definition, config),
-    now + 7 * DAY_MS
-  ));
   const updated = await Notification.findOneAndUpdate(
     { _id: doc._id, recipient: userId, readAt: { $ne: null } },
-    { $set: { readAt: null, expiresAt } },
+    { $set: { readAt: null } },
     { returnDocument: "after", projection: PUBLIC_FIELDS }
   ).lean();
   if (!updated) return { ...(await syncState(userId)), item: toClientItem({ ...doc, readAt: null }), changed: false };
@@ -582,11 +590,11 @@ async function markUnread(userId, id, config = notificationConfig()) {
   return { ...sync, item: toClientItem(updated), changed: true };
 }
 
-async function markAllRead(userId, config = notificationConfig()) {
+async function markAllRead(userId) {
   const now = new Date();
   const result = await Notification.updateMany(
-    { recipient: userId, readAt: null, expiresAt: { $gt: now } },
-    { $set: { readAt: now, expiresAt: new Date(now.getTime() + config.readRetentionMs) } }
+    { recipient: userId, readAt: null, ...ofToday(now) },
+    { $set: { readAt: now } }
   );
   const modified = result.modifiedCount || 0;
   const sync = modified ? await announceChange(userId, { allRead: true }) : await syncState(userId);
@@ -673,6 +681,7 @@ module.exports = {
   revokeNotificationAccess,
   revokeSessionDevices,
   setWorkerPoke,
+  startNewDay,
   syncState,
   toClientItem,
   toObjectId,

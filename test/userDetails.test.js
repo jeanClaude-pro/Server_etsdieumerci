@@ -7,6 +7,7 @@ const { once } = require("node:events");
 process.env.JWT_SECRET = process.env.JWT_SECRET || "user-details-test-secret-0123456789abcdef";
 
 const RevokedToken = require("../models/RevokedToken");
+const SessionActivity = require("../models/SessionActivity");
 const User = require("../models/User");
 const { bodyForJournal } = require("../middleware/auditTrail");
 const { changedDetails, parseUserDetails } = require("../utils/userDetails");
@@ -58,6 +59,7 @@ test("only an administrator records them", async (t) => {
   };
   const db = installFakeNotificationDb(t, { users: Object.values(people) });
   t.mock.method(RevokedToken, "exists", async () => null);
+  t.mock.method(SessionActivity, "findOne", () => ({ select: () => ({ lean: async () => null }) }));
   t.mock.method(User, "findByIdAndUpdate", (id, update) => ({
     select: async () => {
       const doc = db.users.docs.find((item) => String(item._id) === String(id));

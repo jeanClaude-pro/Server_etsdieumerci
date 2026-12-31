@@ -4,8 +4,9 @@ const { CATEGORIES, PRIORITIES, RESOURCE_TYPES } = require("../utils/notificatio
 // One compact document per administrator and event. It stores a reference to
 // the business record and a few short display values — never the record
 // itself, never translated texts (the client translates the event type).
-// Notifications are a convenience, not a financial or audit record: they
-// expire on their own (expiresAt TTL) and the business data is untouched.
+// Notifications are a convenience, not a financial or audit record: they are
+// deleted at the end of their business day (service.startNewDay, and expiresAt
+// TTL) and the business data is untouched.
 const notificationSchema = new mongoose.Schema(
   {
     recipient: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },

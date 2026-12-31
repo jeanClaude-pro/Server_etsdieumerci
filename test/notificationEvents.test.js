@@ -11,6 +11,7 @@ const Product = require("../models/Product");
 const StockMovement = require("../models/StockMovement");
 const User = require("../models/User");
 const RevokedToken = require("../models/RevokedToken");
+const SessionActivity = require("../models/SessionActivity");
 const NotificationOutbox = require("../models/NotificationOutbox");
 const { applyStockChange } = require("../utils/stockLedger");
 const { installFakeNotificationDb } = require("./helpers/fakeNotificationDb");
@@ -63,6 +64,7 @@ async function usersApi(t) {
   ];
   const db = installFakeNotificationDb(t, { users: admins });
   t.mock.method(RevokedToken, "exists", async () => null);
+  t.mock.method(SessionActivity, "findOne", () => ({ select: () => ({ lean: async () => null }) }));
   t.mock.method(User, "findByIdAndUpdate", (id, update) => ({
     select: async () => {
       const user = db.users.docs.find((doc) => String(doc._id) === String(id));

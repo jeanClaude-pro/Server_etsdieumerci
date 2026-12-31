@@ -23,6 +23,7 @@ const {
 const { buildStockAdjustments, totalByProduct } = require("../utils/stockCalculations");
 const { StockChangeError, applyStockChange } = require("../utils/stockLedger");
 const { canSeeStock } = require("../utils/stockPrivacy");
+const { RATE_CHANGED, usesCurrentRate } = require("../utils/currentRate");
 const { buildWalkInCustomer } = require("../utils/walkInCustomer");
 const { enqueueNotification } = require("../utils/notifications/service");
 const { requireAdminApproval } = require("../utils/changeRequests");
@@ -905,7 +906,7 @@ router.get("/stats/daily", authMiddleware, requirePageAccess("/sales"), limitHis
   }
 });
 
-/** ---------- CREATE SALE OR EXPENSE ---------- **/
+/** ---------- CREATE SALE ---------- **/
 router.post("/", authMiddleware, requireAction("/", "sell"), async (req, res) => {
   try {
     const clientRequestId = String(req.get("X-Idempotency-Key") || "").trim();
@@ -925,12 +926,6 @@ router.post("/", authMiddleware, requireAction("/", "sell"), async (req, res) =>
       notes,
       isWalkIn,
       exchangeRate,
-      // 🔹 NEW EXPENSE FIELDS
-      reason,
-      recipientName,
-      recipientPhone,
-      amount,
-      recordedBy
     } = req.body;
 
     if (type === "reservation") {
@@ -940,53 +935,10 @@ router.post("/", authMiddleware, requireAction("/", "sell"), async (req, res) =>
     const normalizedPM = salePaymentMethod(paymentMethod);
     if (!normalizedPM) return res.status(400).json(UNSUPPORTED_PAYMENT_METHOD);
 
-    // 🔹 HANDLE EXPENSE TYPE
+    // Expenses are recorded by /api/expenses only: its module, its approval and
+    // its author checked by the server.
     if (type === "expense") {
-      if (!reason || !recipientName || !recipientPhone || !amount) {
-        return res.status(400).json({ 
-          error: "Expense requires reason, recipientName, recipientPhone, and amount" 
-        });
-      }
-
-      const expenseAmount = parseFloat(amount);
-      if (isNaN(expenseAmount) || expenseAmount <= 0) {
-        return res.status(400).json({ 
-          error: "Amount must be a positive number" 
-        });
-      }
-
-      const saleId = `EXP-${Date.now()}-${Math.random()
-        .toString(36)
-        .substr(2, 5)
-        .toUpperCase()}`;
-
-      const saleNumber = `EXP-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-
-      const expenseData = {
-        saleId,
-        saleNumber,
-        customer: {
-          name: recipientName,
-          phone: recipientPhone,
-          email: "",
-        },
-        items: [], // No items for expenses
-        subtotal: expenseAmount,
-        total: expenseAmount,
-        paymentMethod: normalizedPM,
-        status: "expense", // 🔹 Special status for expenses
-        salesPerson: recordedBy || salesPerson || "Admin",
-        type: "expense",
-        reason: reason,
-        recipientName: recipientName,
-        recipientPhone: recipientPhone,
-        notes: notes || ""
-      };
-
-      const expense = new Sale(expenseData);
-      const savedExpense = await expense.save();
-
-      return res.status(201).json(savedExpense);
+      return res.status(410).json({ error: "Les sorties s'enregistrent dans le module Sortie" });
     }
 
     // 🔹 HANDLE REGULAR SALE (existing logic)
@@ -1017,11 +969,16 @@ router.post("/", authMiddleware, requireAction("/", "sell"), async (req, res) =>
         .json({ error: "Sale must contain at least one item" });
     }
 
+    if (!(await usesCurrentRate(transactionExchangeRate, ...items.map((item) => item?.exchangeRate)))) {
+      return res.status(409).json(RATE_CHANGED);
+    }
+
     let subtotal = 0;
     const enrichedItems = [];
     for (const item of items) {
-      const { productId, quantity, price, name } = item || {};
-      if (!productId || !quantity || quantity <= 0 || !price || price < 0) {
+      const { productId, price } = item || {};
+      const quantity = Number(item?.quantity);
+      if (!mongoose.isObjectIdOrHexString(productId) || !Number.isFinite(quantity) || quantity <= 0 || !price || price < 0) {
         return res.status(400).json({
           error: "Each item requires productId, quantity>0, and price>=0",
         });
@@ -1037,7 +994,7 @@ router.post("/", authMiddleware, requireAction("/", "sell"), async (req, res) =>
       // transaction below re-checks both conditions atomically.
       if (product.status !== "active") {
         return res.status(400).json({
-          error: `${product.name || name || productId} n'est pas disponible à la vente (article inactif).`,
+          error: `${product.name || productId} n'est pas disponible à la vente (article inactif).`,
         });
       }
 
@@ -1046,8 +1003,8 @@ router.post("/", authMiddleware, requireAction("/", "sell"), async (req, res) =>
           code: "INSUFFICIENT_STOCK",
           // How many are left is for administrators only (utils/stockPrivacy.js).
           error: canSeeStock(req.user)
-            ? `Insufficient stock for ${product.name || name || productId}. Available: ${product.stock ?? 0}`
-            : `Stock insuffisant pour ${product.name || name || productId}. Actualisez les produits puis réessayez.`,
+            ? `Insufficient stock for ${product.name || productId}. Available: ${product.stock ?? 0}`
+            : `Stock insuffisant pour ${product.name || productId}. Actualisez les produits puis réessayez.`,
         });
       }
 
@@ -1068,13 +1025,14 @@ router.post("/", authMiddleware, requireAction("/", "sell"), async (req, res) =>
         });
       }
 
-      const lineTotal = pricing.price * Number(quantity);
+      const lineTotal = pricing.price * quantity;
       subtotal += lineTotal;
 
       enrichedItems.push({
         productId: new mongoose.Types.ObjectId(productId),
-        name: name || product.name,
-        quantity: Number(quantity),
+        // The article sold is the one leaving the stock, whatever name was sent.
+        name: product.name,
+        quantity,
         ...pricing,
         total: lineTotal,
       });
@@ -1179,8 +1137,8 @@ router.post("/", authMiddleware, requireAction("/", "sell"), async (req, res) =>
       const existing = await findIdempotentSale(req.user._id, String(req.get("X-Idempotency-Key")).trim());
       if (existing) return replaySale(res, existing, fingerprintRequest(req.body));
     }
-    console.error("Error creating sale/expense:", error);
-    return sendMutationError(res, error, "Failed to create sale/expense");
+    console.error("Error creating sale:", error);
+    return sendMutationError(res, error, "Failed to create sale");
   }
 });
 

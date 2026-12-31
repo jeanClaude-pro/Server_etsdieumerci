@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const express = require("express");
-const { tokenFor: sessionToken, mockSessionStore } = require("./helpers/auth");
+const { reportsHeaders, tokenFor: sessionToken, mockSessionStore } = require("./helpers/auth");
 const { once } = require("node:events");
 const { Aggregator } = require("mingo");
 const User = require("../models/User");
@@ -160,7 +160,7 @@ async function startApp(t) {
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}/api`;
   return async (path, role = "admin") => {
-    const response = await fetch(`${base}${path}`, { headers: { Authorization: `Bearer ${sessionToken(role)}` } });
+    const response = await fetch(`${base}${path}`, { headers: reportsHeaders(sessionToken(role)) });
     return { status: response.status, body: await response.json() };
   };
 }

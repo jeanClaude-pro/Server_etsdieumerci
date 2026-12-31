@@ -833,3 +833,51 @@ test("the reports compare the counted cash with the net cash, for administrators
   assert.deepEqual([day.netCashUSD, day.otherMethodsUSD, day.timingUSD, day.expectedUSD, day.countedUSD, day.gapUSD, day.unexplainedUSD], [520, -90, -30, 400, 380, -140, -20]);
   assert.deepEqual([data.totals.days, data.totals.shortageUSD, data.totals.gapUSD], [1, -140, -140]);
 });
+
+test("the closing always shows the amounts of the reports, whatever happens to the day", async () => {
+  const same = async (id, step) => {
+    const report = await summary(`date=${D1}`);
+    const { closing, reported, report: shown } = await detail(id);
+    for (const key of ["openingCash", "totalRevenue", "totalSales", "totalEntries", "entryCount", "totalValidatedExpenses", "validatedExpenseCount", "netCash"]) {
+      assert.equal(shown[key], report[key], `${step}: ${key}`);
+    }
+    const cents = (value) => Math.round(value * 100);
+    assert.equal(cents(reported.theoreticalNetCashUSD), cents(report.netCash), `${step}: net cash`);
+    assert.equal(cents(reported.discrepancyUSD), cents(500 - report.netCash), `${step}: closing = counted − net`);
+    assert.equal(closing.reviewRequired, cents(closing.theoreticalNetCashUSD) !== cents(report.netCash), `${step}: to review only when the net cash moved`);
+    const { data: { days: [day] } } = ok(await app.api("GET", `/cash-closings/counted?from=${D1}&to=${D1}`, undefined, admin));
+    assert.equal(cents(day.netCashUSD), cents(report.netCash), `${step}: comparison of the reports`);
+    return closing;
+  };
+  await sale(100, { fc: 280000 });
+  await sale(33.33, { method: "transfer" });
+  const waiting = await sale(200, { paid: false });
+  const cashEntry = await entry(1000, { currency: "FC" });
+  await entry(50, { method: "card" });
+  await expense(40);
+  const { closing: { id } } = ok(await submit(cash(500)), 201);
+  await same(id, "count");
+
+  // The customer pays: the reports do not move, so the closing is not disturbed.
+  await Sale.updateOne({ _id: waiting._id }, { $set: { "receiptVerification.paymentStatus": "approved", "receiptVerification.approvedAt": new Date() } });
+  const paid = await same(id, "payment confirmed");
+  assert.deepEqual([paid.reviewRequired, paid.revision, paid.breakdown.awaitingPayment.usd], [false, 1, 0]);
+
+  await sale(75.5);
+  assert.equal((await same(id, "later sale")).reviewRequired, true);
+  ok(await app.api("DELETE", `/entries/${cashEntry._id}`, undefined, admin));
+  await same(id, "entry deleted");
+  await expense(12.25);
+  await expense(999, { status: "pending" });
+  await same(id, "expenses");
+  ok(await act(id, "reconcile", { reason: "Mise à jour" }));
+  assert.equal((await same(id, "revised")).reviewRequired, false);
+  ok(await act(id, "validate", { cash: "carry" }));
+  await same(id, "validated");
+  app.at(D2, "10:00");
+  const next = (await summary(`date=${D2}`));
+  assert.deepEqual([next.openingCash, next.totalEntries, next.netCash], [500, 0, 500]);
+  const { closing: { id: second } } = ok(await submit(cash(500)), 201);
+  const day2 = await detail(second);
+  assert.deepEqual([day2.report.openingCash, day2.report.totalEntries, day2.reported.discrepancyUSD, day2.reported.outcome], [500, 0, 0, "balanced"]);
+});

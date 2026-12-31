@@ -12,12 +12,14 @@ process.env.RECEIPT_TOKEN_ENCRYPTION_KEY = process.env.RECEIPT_TOKEN_ENCRYPTION_
 
 const webpush = require("web-push");
 const RevokedToken = require("../models/RevokedToken");
+const SessionActivity = require("../models/SessionActivity");
 const NotificationOutbox = require("../models/NotificationOutbox");
 const { loadNotificationConfig, setNotificationConfigForTests } = require("../utils/notifications/config");
 const registry = require("../utils/notifications/registry");
 const service = require("../utils/notifications/service");
 const hub = require("../utils/notifications/hub");
 const { backoffDelay, createWorker } = require("../utils/notifications/worker");
+const { businessDateEnd, businessDateStart, currentBusinessDate, nextBusinessDate } = require("../utils/queryHelpers");
 const {
   allowedHost,
   classifyPushError,
@@ -178,9 +180,6 @@ test("configuration is validated at startup", () => {
   assert.throws(() => loadNotificationConfig({ ...baseEnv, VAPID_SUBJECT: "admin" }), /VAPID_SUBJECT/);
   assert.throws(() => loadNotificationConfig({ NOTIFICATION_MAX_PER_ADMIN: "10" }), /NOTIFICATION_MAX_PER_ADMIN/);
   assert.throws(() => loadNotificationConfig({ NOTIFICATION_PAGE_SIZE: "50", NOTIFICATION_MAX_PAGE_SIZE: "20" }));
-  const custom = loadNotificationConfig({ NOTIFICATION_READ_RETENTION_DAYS: "10", NOTIFICATION_UNREAD_RETENTION_DAYS: "40" });
-  assert.equal(custom.readRetentionMs, 10 * 86400000);
-  assert.equal(custom.unreadRetentionMs, 40 * 86400000);
 });
 
 // ------------------------------------------------------ push subscriptions
@@ -253,7 +252,7 @@ test("an event reaches every active administrator except its author, once, and n
   assert.equal(stored.priority, "normal");
   assert.equal(stored.category, "sales");
   assert.deepEqual(stored.params, { saleNumber: "V-7", actor: "admin-a" });
-  assert.ok(stored.expiresAt > new Date(Date.now() + 89 * 86400000));
+  assert.equal(stored.expiresAt.getTime(), businessDateEnd(currentBusinessDate()).getTime(), "until the end of the day");
 });
 
 test("enqueueing the same event twice writes one outbox job; a failing outbox never throws", async (t) => {
@@ -292,7 +291,7 @@ test("read, unread, read-all, delete and clear keep an exact unread count and a 
   assert.equal(read.unread, 2);
   assert.equal(read.rev, 4);
   const readDoc = db.notifications.docs.find((doc) => String(doc._id) === ids[0]);
-  assert.ok(readDoc.expiresAt <= new Date(Date.now() + 30 * 86400000 + 1000), "read items keep 30 days");
+  assert.equal(readDoc.expiresAt.getTime(), businessDateEnd(currentBusinessDate()).getTime(), "reading does not keep it longer");
 
   const again = await service.markRead(me, ids[0]);
   assert.equal(again.changed, false);
@@ -340,10 +339,56 @@ test("expired notifications disappear from lists and counts before MongoDB remov
   assert.equal(await service.markRead(me, String(db.notifications.docs[0]._id)), null);
 });
 
+test("each business day starts without any notification, whatever was read, and says so once", async (t) => {
+  const { db, admins } = adminFixture(t);
+  const [author, me] = admins.map(({ _id }) => _id);
+  await service.processOutboxJob(job("expense.recorded", { actor: author }));
+  await service.processOutboxJob(job("sale.voided", { actor: author }));
+  await service.markRead(me, String(db.notifications.docs[0]._id));
+  const day = currentBusinessDate();
+  const endOfDay = businessDateEnd(day);
+  // Kept 90 days by the former version: gone as well.
+  db.notifications.docs[1].expiresAt = new Date(Date.now() + 90 * 86400000);
+
+  assert.deepEqual(await service.startNewDay(), { day, deleted: 0 }, "the same day keeps them");
+  assert.equal(db.notifications.docs.length, 2);
+  const { rev } = await service.syncState(me);
+
+  const morning = new Date(endOfDay.getTime() + 1);
+  assert.equal(await service.unreadCount(me, morning), 0, "not counted from midnight, deleted or not yet");
+  const events = [];
+  t.mock.method(hub, "publish", (user, event, data) => { events.push([String(user), event, data]); });
+  assert.deepEqual(await service.startNewDay(morning), { day: nextBusinessDate(day), deleted: 2 });
+  assert.equal(db.notifications.docs.length, 0);
+  assert.deepEqual(events, [[String(me), "sync", { rev: rev + 1, unread: 0, newDay: true }]]);
+  await service.startNewDay(morning); // another instance, or a restart
+  assert.equal(events.length, 1);
+});
+
+test("the worker starts the day once, before the jobs, and tries again after a failure", async (t) => {
+  const { db } = adminFixture(t);
+  t.mock.method(console, "error", () => {});
+  await service.enqueueNotification("sale.voided", { resourceId: oid() });
+  await service.enqueueNotification("sale.voided", { resourceId: oid() });
+  const steps = [];
+  const worker = createWorker({
+    workerId: "day",
+    process: async () => { steps.push("job"); },
+    newDay: async () => { steps.push("day"); if (steps.length === 1) throw new Error("database down"); return { day: currentBusinessDate() }; },
+  });
+  worker.start();
+  for (let i = 0; i < 40 && db.outbox.docs.some((doc) => doc.status !== "done"); i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+  worker.poke();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await worker.stop();
+  assert.equal(steps[0], "day");
+  assert.deepEqual([steps.filter((step) => step === "day").length, steps.filter((step) => step === "job").length], [2, 2]);
+});
+
 test("cursor pagination is stable, bounded and filterable", async (t) => {
   const { db, admins } = adminFixture(t);
   const me = admins[1]._id;
-  const base = Date.now() - 60 * 60 * 1000;
+  const base = businessDateStart(currentBusinessDate()).getTime();
   for (let i = 0; i < 25; i += 1) {
     db.notifications.docs.push({
       _id: oid(), recipient: me, type: i % 2 ? "sale.voided" : "expense.recorded",
@@ -583,6 +628,7 @@ test("an abandoned job is recovered once its lease expires", async (t) => {
 
 async function startApi(t) {
   t.mock.method(RevokedToken, "exists", async () => null);
+  t.mock.method(SessionActivity, "findOne", () => ({ select: () => ({ lean: async () => null }) }));
   const app = express();
   app.use(express.json());
   app.use(require("../middleware/security").preventNoSqlInjection);

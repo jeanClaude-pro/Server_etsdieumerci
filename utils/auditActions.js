@@ -9,6 +9,7 @@ const CATALOGUE = [
   ["POST", "/api/auth/register", "auth.register", "auth"],
   ["POST", "/api/auth/verify-password", "auth.verify_password", "auth"],
   ["POST", "/api/auth/change-password", "auth.change_password", "auth"],
+  ["POST", "/api/auth/activity", "auth.activity", "auth"],
   ["POST", "/api/auth/logout", "auth.logout", "auth"],
   ["POST", "/api/auth/logout-all", "auth.logout_all", "auth"],
 
@@ -118,9 +119,10 @@ const SENSITIVE_READS = new Set([
   "closing.view",
 ]);
 
-// Personal read-state clicks in the notification centre: high volume, no
-// business effect. Not journaled when they succeed (refusals still are).
+// Signs that the app is in use, and personal read-state clicks in the
+// notification centre: high volume, no business effect. Not journaled when they succeed (refusals still are).
 const UNJOURNALED_ACTIONS = new Set([
+  "auth.activity",
   "notification.read_all",
   "notification.read",
   "notification.unread",

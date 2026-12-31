@@ -14,6 +14,7 @@ const ChangeRequest = require("../models/ChangeRequest");
 const ExchangeRate = require("../models/ExchangeRate");
 const Expense = require("../models/Expense");
 const RevokedToken = require("../models/RevokedToken");
+const SessionActivity = require("../models/SessionActivity");
 const User = require("../models/User");
 const { installFakeNotificationDb } = require("./helpers/fakeNotificationDb");
 const { tokenFor } = require("./helpers/auth");
@@ -36,6 +37,7 @@ async function startApi(t) {
     ],
   });
   t.mock.method(RevokedToken, "exists", async () => null);
+  t.mock.method(SessionActivity, "findOne", () => ({ select: () => ({ lean: async () => null }) }));
   // Document-style writes used by the handlers.
   t.mock.method(ExchangeRate.prototype, "save", async function save() {
     const doc = this.toObject();

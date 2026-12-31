@@ -8,8 +8,10 @@ const { once } = require("node:events");
 process.env.JWT_SECRET = process.env.JWT_SECRET || "sale-price-test-secret-0123456789abcdef";
 process.env.RECEIPT_TOKEN_ENCRYPTION_KEY = process.env.RECEIPT_TOKEN_ENCRYPTION_KEY || Buffer.alloc(32, 7).toString("base64");
 
+const ExchangeRate = require("../models/ExchangeRate");
 const Product = require("../models/Product");
 const RevokedToken = require("../models/RevokedToken");
+const SessionActivity = require("../models/SessionActivity");
 const { canSetPrices } = require("../utils/accessPolicy");
 const { installFakeNotificationDb } = require("./helpers/fakeNotificationDb");
 const { tokenFor } = require("./helpers/auth");
@@ -33,6 +35,8 @@ test("a staff member's sale is refused unless it is at the catalogue price", asy
   };
   installFakeNotificationDb(t, { users: Object.values(people) });
   t.mock.method(RevokedToken, "exists", async () => null);
+  t.mock.method(SessionActivity, "findOne", () => ({ select: () => ({ lean: async () => null }) }));
+  t.mock.method(ExchangeRate, "getCurrentRate", async () => ({ rate: 2800 }));
   let price = 12.5;
   t.mock.method(Product, "findById", () => ({ lean: async () => ({ _id: oid(), name: "Sac", status: "active", stock: 9, price }) }));
   // Accepted sales stop here: what follows needs a real database.
@@ -44,10 +48,10 @@ test("a staff member's sale is refused unless it is at the catalogue price", asy
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => new Promise((resolve) => server.close(resolve)));
-  const sell = async (who, item) => {
+  const sell = async (who, item, extra = {}) => {
     const response = await fetch(`http://127.0.0.1:${server.address().port}/api/sales`, {
       method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${tokenFor(String(people[who]._id))}` },
-      body: JSON.stringify({ customer: { name: "Client" }, isWalkIn: true, exchangeRate: 2800, paymentMethod: "cash", items: [{ productId: String(oid()), quantity: 1, ...item }] }),
+      body: JSON.stringify({ customer: { name: "Client" }, isWalkIn: true, exchangeRate: 2800, paymentMethod: "cash", items: [{ productId: String(oid()), quantity: 1, ...item }], ...extra }),
     });
     return { status: response.status, body: await response.json() };
   };
@@ -64,5 +68,14 @@ test("a staff member's sale is refused unless it is at the catalogue price", asy
 
   assert.notEqual((await sell("staff", usd(12.5))).status, 403);
   for (const who of ["supervisor", "stock"]) assert.notEqual((await sell(who, usd(20))).status, 403, who);
+  assert.equal(reached.mock.callCount(), 3);
+
+  // Refused before anything is written: another rate than the one in force, a
+  // quantity that is not one, an expense passed off as a sale.
+  const francs = (rate) => ({ price: 1, enteredPrice: 28000, enteredCurrency: "FC", exchangeRate: rate });
+  assert.deepEqual((({ status, body }) => [status, body.code])(await sell("supervisor", francs(28))), [409, "RATE_CHANGED"]);
+  for (const quantity of ["abc", -1, 0, null, "1e999", [1, 2]]) assert.equal((await sell("supervisor", { ...usd(20), quantity })).status, 400, String(quantity));
+  assert.equal((await sell("supervisor", { ...usd(20), productId: "x" })).status, 400);
+  assert.equal((await sell("supervisor", usd(20), { type: "expense", reason: "x", recipientName: "x", recipientPhone: "1", amount: 5 })).status, 410);
   assert.equal(reached.mock.callCount(), 3);
 });

@@ -8,6 +8,7 @@ const { requirePageAccess } = require("../utils/accessPolicy");
 const { enqueueNotification } = require("../utils/notifications/service");
 const { limitHistoryToToday, limitRecordToToday } = require("../utils/historyScope");
 const { requestKeyOf, withoutRequestKey } = require("../utils/requestKey");
+const { RATE_CHANGED, usesCurrentRate } = require("../utils/currentRate");
 const { normalizeAmountSnapshot } = require("../utils/salePricing");
 const { UNSUPPORTED_PAYMENT_METHOD, salePaymentMethod } = require("../utils/paymentMethods");
 const { EXTERNAL_ENTRY_MATCH, isCarryForward } = require("../utils/entryClassification");
@@ -461,6 +462,8 @@ router.post("/", authMiddleware, requirePageAccess("/entry"), async (req, res) =
     const recorded = () => Entry.findOne({ createdBy: entryData.createdBy, requestKey });
     const previous = requestKey ? await recorded() : null;
     if (previous) return res.status(200).json(previous);
+
+    if (!(await usesCurrentRate(amountSnapshot.exchangeRate))) return res.status(409).json(RATE_CHANGED);
 
     let savedEntry;
     try {

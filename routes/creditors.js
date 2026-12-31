@@ -7,6 +7,8 @@ const Expense = require("../models/Expense");
 const { normalizeAmountSnapshot } = require("../utils/salePricing");
 const { enqueueNotification } = require("../utils/notifications/service");
 
+const once = require("../middleware/once");
+
 const router = express.Router();
 const clean = (value) => String(value || "").trim();
 
@@ -24,7 +26,7 @@ router.get("/", async (_req, res) => {
   res.json(creditors);
 });
 
-router.post("/", requireAction("/remboursements", "create"), async (req, res) => {
+router.post("/", requireAction("/remboursements", "create"), once("creditor.create"), async (req, res) => {
   const name = clean(req.body.name);
   if (!name || !["person", "bank", "company"].includes(req.body.type)) return res.status(400).json({ error: "Valid name and type are required" });
   const creditor = await Creditor.create({ name, type: req.body.type, phone: clean(req.body.phone), address: clean(req.body.address), createdBy: req.user._id || req.user.id });
@@ -55,7 +57,7 @@ router.patch("/:id/archive", requireAdmin, async (req, res) => {
   res.json(creditor);
 });
 
-router.post("/:id/loans", requireAction("/remboursements", "loan"), async (req, res) => {
+router.post("/:id/loans", requireAction("/remboursements", "loan"), once("loan.create"), async (req, res) => {
   let snapshot;
   try { snapshot = normalizeAmountSnapshot(req.body); } catch (error) { return res.status(400).json({ error: error.message }); }
   const borrowedAt = req.body.borrowedAt ? new Date(req.body.borrowedAt) : new Date();

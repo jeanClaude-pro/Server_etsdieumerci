@@ -39,7 +39,7 @@ The API listens on `PORT` (default `5000`) under `/api`.
 | `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_SECURE`, `EMAIL_USER`, `EMAIL_PASS`, `EMAIL_FROM` | no | SMTP for expense e-mails; delivery is disabled when credentials are incomplete |
 | `EMAIL_MODE`, `EMAIL_TIMEOUT_MS`, `EMAIL_MAX_RETRIES`, `EMAIL_DEDUPE_WINDOW_MS` | no | Transport (`smtp`, `test`, `disabled`) and bounded delivery controls; automated tests always force the non-network transport |
 | `APP_URL`, `POS_URL` | no | Links written in notification e-mails |
-| `AUDIT_RETENTION_DAYS` | no | Delete audit entries older than N days (TTL index). Empty = keep forever |
+| `AUDIT_RETENTION_DAYS` | no | Business days kept in the audit journal, today included. Empty = `2`: today and yesterday (Lubumbashi). `0` = keep forever |
 | `AUDIT_BUSINESS_HOURS` | no | Opening hours used to flag off-hours actions, `open-close` in Lubumbashi time (default `6-21`) |
 
 The server refuses to start if a required secret is missing or too weak.
@@ -84,6 +84,15 @@ test/                    node:test suites (no database needed)
 - Identity fields (`salesPerson`, `recordedBy`, `validatedBy`) always come from the authenticated user,
   never from the request body.
 - `POST /api/auth/verify-password` re-checks the password before the reports open (wrong password → `422`).
+  With `purpose: "reports"` the answer carries `reportsAccess`, a proof tied to the session. `/api/analytics/*` and
+  `/api/cash-closings/counted` require it in the `X-Reports-Access` header (otherwise `403`, `REPORTS_PASSWORD_REQUIRED`).
+- The same check counts wrong passwords per account and per address in MongoDB (5 and 20 in 15 minutes, then `429`).
+- **Exchange rate** — sales, entries and expenses are recorded at the rate in force on the server (`utils/currentRate.js`).
+  A request carrying another one records nothing: `409`, `RATE_CHANGED`. Debts keep the rate typed with them.
+- **Once only** — `middleware/once.js` records creditors, debts, articles, stock movements and rates once per
+  `X-Idempotency-Key` (collection `completedrequests`, kept one day).
+- **Inactivity** — `utils/sessionActivity.js` ends every session after 5 minutes without real use (`401`, `SESSION_IDLE`).
+  The app reports real use with `POST /api/auth/activity`; other requests do not count. Collection `sessionactivities`.
 
 ## 6. Money and stock
 
@@ -125,13 +134,15 @@ removals · bursts of activity · exchange-rate jumps ≥ 10 % · validating one
 injection attempts · server errors.
 
 API (admin only): `GET /api/audit` (filters, pagination, summary) and `PATCH /api/audit/:id/review`.
-Entries cannot be edited or deleted through the API (`PUT` / `DELETE` → `405`).
+Entries cannot be edited or deleted through the API (`PUT` / `DELETE` → `405`). Old ones are deleted each day by
+`utils/auditRetention.js` (see `AUDIT_RETENTION_DAYS`). Its first start on a database also deletes, once, every entry
+recorded before it (mark `audit_retention_start` in the `maintenance` collection).
 
 ## 8. Main endpoints
 
 | Area | Routes |
 |---|---|
-| Auth | `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/verify-password` |
+| Auth | `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/verify-password`, `POST /api/auth/activity` |
 | Sales | `GET/POST /api/sales`, `PUT /api/sales/:id`, `PATCH /api/sales/:id/void`, receipt scan / verify, edit approvals |
 | Products & stock | `/api/products`, `/api/categories`, `/api/dashboard/summary`, `/api/stock-transfers` |
 | Cash | `/api/entries`, `/api/expenses`, `/api/creditors`, `/api/exchange-rates` |
@@ -158,7 +169,8 @@ notified), sends the live update (`GET /api/notifications/stream`, server-sent e
 backoff; a failed notification never fails the business operation. Push texts are generic (no amounts, names or
 customers on the lock screen).
 
-**Storage.** Notifications expire by TTL: unread 90 days after creation, read 30 days after being read; at most
+**Storage.** Notifications are deleted at the end of their business day (midnight in Lubumbashi), read or not: each
+day starts with none (`service.startNewDay`, run by the worker). Requests waiting for approval stay in their queue. At most
 `NOTIFICATION_MAX_PER_ADMIN` per administrator (expired, then read, then low/normal items are removed first; unread
 high-priority items are kept). Done outbox jobs expire after 24 h, failed ones after 7 days, inactive devices after
 90 days. Notifications are not an audit or financial record.
@@ -174,7 +186,7 @@ notification setting is invalid.
 
 | Route | Purpose |
 |---|---|
-| `GET /api/notifications` | History: `status`, `category`, `priority`, `from`, `to` (business dates), `cursor`, `limit` (≤ 50) |
+| `GET /api/notifications` | Those of today: `status`, `category`, `priority`, `from`, `to` (business dates), `cursor`, `limit` (≤ 50) |
 | `GET /api/notifications/unread-count` | `{ unread, rev }` — `rev` only grows; clients ignore older values |
 | `PATCH /api/notifications/read-all`, `PATCH /:id/read`, `PATCH /:id/unread` | Read state |
 | `DELETE /api/notifications/read`, `DELETE /:id` | Delete read ones / one |
@@ -220,7 +232,8 @@ Rules in `utils/cashClosing.js`, figures in `utils/cashFlow.js`, routes under `/
 - Expected physical cash = opening cash + cash sales whose payment is confirmed + cash entries − validated cash expenses, by currency.
 - The cash is declared in **dollars only**: `physicalCashFC` is refused (`USD_ONLY`) unless absent or 0. Sales, entries and expenses in francs are converted at the closing's rate. Closings declared earlier with francs keep them, and carry them forward.
 - **Closing = counted physical cash − net cash** (`utils/closingResult.js`), the net cash being the one of the reports for that day. It is worked out from the frozen amounts on every read, so closings recorded under the former rule (counted − expected drawer) follow it too, without any record being rewritten.
-- The expected physical cash only explains the closing: opening cash, other payment methods, payments confirmed another day, rate effect, and what stays unexplained (`GET /counted`).
+- The closing screen, its print and its PDF show only the lines of the reports (starting cash, sales, entries, validated expenses, net cash) and the counted cash. A closing is "to review" only when that net cash moved.
+- The expected physical cash only explains the closing, on the reports page: opening cash, other payment methods, payments confirmed another day, rate effect, and what stays unexplained (`GET /counted`).
 - Carry-forward creates one `Entry` (two for an earlier closing with francs) with `classification: "CASH_CARRY_FORWARD"`, dated at the start of the next business day, or of the day given as `destinationDate` (up to 31 days ahead) (`carryForward.postedAt` is the real time). Every total of entries must filter with `EXTERNAL_ENTRY_MATCH`.
 - `POST /:id/withdraw` marks the validated cash as taken: no entry, no expense, no change of any total; the next day opens at zero. It can still be put back with a carry-forward.
 - `cash_closing_events` is the permanent history. It has no retention setting.

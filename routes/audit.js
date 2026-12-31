@@ -3,6 +3,7 @@ const mongoose = require("mongoose");
 const AuditLog = require("../models/AuditLog");
 const authMiddleware = require("../middleware/auth");
 const { requireAdmin } = require("../utils/accessPolicy");
+const { auditRetentionDays } = require("../utils/auditRetention");
 const { BUSINESS_TIMEZONE, buildTimeframeFilter, paginationMetadata, parsePagination } = require("../utils/queryHelpers");
 
 // Administrator-only security journal. The recorded facts are read-only:
@@ -91,6 +92,7 @@ router.get("/", async (req, res) => {
     res.json({
       success: true,
       source: "mongodb-aggregation",
+      retentionDays: auditRetentionDays(),
       data: result?.rows || [],
       pagination: paginationMetadata(page, limit, total),
       summary: {

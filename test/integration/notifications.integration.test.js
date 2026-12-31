@@ -15,6 +15,7 @@ const { replicaSetOptions } = require("../helpers/mongodbTestConfig");
 process.env.JWT_SECRET = "notification-integration-secret-0123456789abcdef";
 process.env.RECEIPT_TOKEN_ENCRYPTION_KEY = crypto.randomBytes(32).toString("base64");
 
+const ExchangeRate = require("../../models/ExchangeRate");
 const Product = require("../../models/Product");
 const Sale = require("../../models/Sale");
 const StockMovement = require("../../models/StockMovement");
@@ -55,6 +56,7 @@ test.before(async () => {
     users[name] = await User.create({ username: `${name}-it`, email: `${name}@it.test`, password: "x", role });
     tokens[name] = generateToken(users[name]);
   }
+  await ExchangeRate.create({ rate: 1, createdBy: users.admin._id, effectiveFrom: new Date("2020-01-01") });
 
   const app = express();
   app.use(express.json());
@@ -205,4 +207,31 @@ test("concurrent read / unread operations keep the unread count exact", async ()
   const state = await service.syncState(users.admin._id);
   assert.equal(state.unread, 7);
   assert.ok(state.rev >= 27);
+});
+
+test("yesterday's notifications are deleted, today's stay, and every administrator is told once", async () => {
+  await reset();
+  await service.enqueueNotification("expense.recorded", { resourceId: new mongoose.Types.ObjectId(), actor: users.admin2._id });
+  const worker = createWorker({ workerId: "new-day" });
+  worker.start();
+  const unread = async () => (await api("GET", "/notifications/unread-count", undefined, "admin")).body;
+  for (let i = 0; i < 50 && (await unread()).unread < 1; i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+  await worker.stop();
+  const recipient = users.admin._id;
+  const old = (n, readAt) => ({
+    recipient, type: "sale.voided", category: "sales", priority: "high", resourceType: "sale", dedupeKey: `old-${n}`, readAt,
+    createdAt: new Date(Date.now() - 86400000 * n), expiresAt: new Date(Date.now() + 86400000 * 60),
+  });
+  await Notification.collection.insertMany([old(1, null), old(2, new Date()), old(40, null)]);
+  const before = await unread();
+  assert.equal(before.unread, 1, "never shown again, even before they are deleted");
+  assert.equal((await api("GET", "/notifications", undefined, "admin")).body.items.length, 1);
+
+  await NotificationState.updateMany({}, { $set: { day: "2020-01-01" } });
+  const { deleted } = await service.startNewDay();
+  assert.equal(deleted, 3);
+  assert.equal(await Notification.countDocuments({ recipient }), 1);
+  assert.equal((await unread()).rev, before.rev + 1);
+  await Promise.all([service.startNewDay(), service.startNewDay()]);
+  assert.equal((await unread()).rev, before.rev + 1);
 });

@@ -10,6 +10,7 @@ const Sale = require("../../models/Sale");
 const ShopSettings = require("../../models/ShopSettings");
 const User = require("../../models/User");
 const generateToken = require("../../utils/generateToken");
+const { issueReportsAccess } = require("../../utils/reportsAccess");
 const { ROUTERS, startIntegrationApp } = require("../helpers/integrationApp");
 
 const ROLES = ["admin", "manager", "cashier_supervisor", "inventory_manager", "staff"];
@@ -25,7 +26,7 @@ const ACCESS = {
   "GET /live": SIGNED_IN,
   "POST /auth/register": PUBLIC, // always refused: accounts are created by an administrator
   "POST /auth/login": PUBLIC,
-  "GET /auth/session": SIGNED_IN, "POST /auth/logout": SIGNED_IN, "POST /auth/logout-all": SIGNED_IN, "POST /auth/verify-password": SIGNED_IN,
+  "GET /auth/session": SIGNED_IN, "POST /auth/activity": SIGNED_IN, "POST /auth/logout": SIGNED_IN, "POST /auth/logout-all": SIGNED_IN, "POST /auth/verify-password": SIGNED_IN,
   "GET /auth/account": ADMIN, "POST /auth/change-password": ADMIN,
 
   "GET /users/me": SIGNED_IN, "GET /users": ADMIN, "POST /users": ADMIN,
@@ -101,6 +102,11 @@ test.before(async () => {
 });
 test.after(async () => { await app?.stop(); });
 
+/** The password confirmed for the reports, when the session is a real one. */
+function proofFor(token) {
+  try { return { "X-Reports-Access": issueReportsAccess(generateToken.verifyToken(token)) }; } catch { return {}; }
+}
+
 /** Only the status is read: one of the answers is a stream without an end. */
 async function call(endpoint, token, body = {}, id = "a".repeat(24)) {
   const [verb, route] = endpoint.split(" ");
@@ -109,7 +115,7 @@ async function call(endpoint, token, body = {}, id = "a".repeat(24)) {
   address += 1; // each request from its own address: the limits have their own tests
   const response = await fetch(`${app.base}${route.replace(/:(id|userId)/g, id).replace(/:\w+/g, "x")}`, {
     method, signal: controller.signal, ...(method === "GET" ? {} : { body: JSON.stringify(body) }),
-    headers: { "Content-Type": "application/json", "X-Forwarded-For": `10.9.${address >> 8}.${address & 255}`, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    headers: { "Content-Type": "application/json", "X-Forwarded-For": `10.9.${address >> 8}.${address & 255}`, ...(token ? { Authorization: `Bearer ${token}` } : {}), ...proofFor(token) },
   });
   controller.abort();
   return response.status;
@@ -243,4 +249,75 @@ test("the receipt settings accept short texts only", async () => {
   await call("PUT /settings/receipt", token, { shopName: "ETS. DIEU MERCI" });
   for (const shopName of [{ a: 1 }, ["x"], 5, null, "x".repeat(301)]) assert.equal(await call("PUT /settings/receipt", token, { shopName }), 400, JSON.stringify(shopName).slice(0, 20));
   assert.equal((await ShopSettings.findOne()).shopName, "ETS. DIEU MERCI");
+});
+
+test("the message of a season is published with valid dates and short texts", async () => {
+  const token = await sessionOf("admin");
+  const put = (festive) => call("PUT /settings/receipt", token, { festive });
+  const festive = { enabled: true, start: "2026-11-10", end: "2027-01-05", title: "JOYEUX NOËL", subtitle: "", wishes: "", year: "2027", message: "" };
+  assert.equal(await put(festive), 200);
+  const refused = [
+    null, [], "x", {}, { ...festive, enabled: "yes" }, { ...festive, title: { $ne: 1 } }, { ...festive, title: "x".repeat(41) }, { ...festive, message: "x".repeat(201) },
+    { ...festive, end: "2026-11-09" }, { ...festive, end: "2027-02-30" }, { ...festive, start: "" }, { ...festive, end: { $gt: "" } }, { ...festive, title: "  ", year: "" },
+  ];
+  for (const value of refused) assert.equal(await put(value), 400, JSON.stringify(value));
+  const saved = await ShopSettings.findOne().lean();
+  assert.deepEqual([saved.festive.end, saved.festive.title, saved.shopName], ["2027-01-05", "JOYEUX NOËL", "ETS. DIEU MERCI"]);
+  assert.equal(await put({ ...festive, end: festive.start }), 200, "a single day");
+  assert.equal(await call("PUT /settings/receipt", await sessionOf("manager"), { festive }), 403);
+});
+
+test("the audit journal only keeps the days it is set to keep", async () => {
+  const AuditLog = require("../../models/AuditLog");
+  const { deleteOldAudit } = require("../../utils/auditRetention");
+  const write = (at) => ({ at: new Date(at), method: "POST", path: "/x", route: "/x", action: "test.retention", category: "test", statusCode: 200, outcome: "success" });
+  // Midnight in Lubumbashi is 22:00 UTC the day before.
+  await AuditLog.create([write("2020-03-08T10:00:00Z"), write("2020-03-09T21:59:59Z"), write("2020-03-09T22:00:00Z"), write("2020-03-10T10:00:00Z")]);
+  const left = async () => (await AuditLog.find({ action: "test.retention" }).sort({ at: 1 }).lean()).map(({ at }) => at.toISOString());
+  const sales = await Sale.countDocuments();
+  assert.equal(await deleteOldAudit("2020-03-10", 0), 0);
+  assert.equal(await deleteOldAudit("2020-03-10", 2), 1);
+  assert.equal(await deleteOldAudit("2020-03-10", 1), 1);
+  assert.deepEqual(await left(), ["2020-03-09T22:00:00.000Z", "2020-03-10T10:00:00.000Z"]);
+  assert.equal(await Sale.countDocuments(), sales);
+});
+
+test("the journal of before the retention is emptied once, and only once", async () => {
+  const mongoose = require("mongoose");
+  const AuditLog = require("../../models/AuditLog");
+  const { deleteAuditBeforeRetention } = require("../../utils/auditRetention");
+  const start = new Date();
+  const write = (offset) => AuditLog.create({ at: new Date(start.getTime() + offset), method: "POST", path: "/x", route: "/x", action: "test.fresh", category: "test", statusCode: 200, outcome: "success" });
+  const left = () => AuditLog.countDocuments({ action: "test.fresh" });
+  await write(-1000);
+  await write(-40 * 86400000);
+  await write(1000);
+  const sales = await Sale.countDocuments();
+  assert.ok(await deleteAuditBeforeRetention(start) >= 2);
+  assert.equal(await left(), 1, "what follows the start is kept");
+  await write(-500);
+  assert.equal(await deleteAuditBeforeRetention(new Date(start.getTime() + 5000)), 0, "a later start deletes nothing more");
+  assert.equal(await left(), 2);
+  // Interrupted before the end: resumed up to the first start, never further.
+  await mongoose.connection.collection("maintenance").updateOne({ _id: "audit_retention_start" }, { $set: { done: false } });
+  assert.equal(await deleteAuditBeforeRetention(new Date(start.getTime() + 5000)), 1);
+  assert.equal(await left(), 1);
+  assert.equal(await Sale.countDocuments(), sales);
+});
+
+test("the audit clean-up deletes nothing outside the audit journal", async () => {
+  const mongoose = require("mongoose");
+  const { deleteAuditBeforeRetention, deleteOldAudit } = require("../../utils/auditRetention");
+  const models = fs.readdirSync(path.join(__dirname, "../../models")).filter((file) => file.endsWith(".js")).map((file) => require(`../../models/${file}`));
+  const old = new Date("2020-01-01T10:00:00Z");
+  // One very old record in every collection, with every kind of date a clean-up could look at.
+  for (const { collection } of models) await collection.insertOne({ _id: new mongoose.Types.ObjectId(), at: old, date: old, createdAt: old, updatedAt: old, cleanupProbe: true }, { bypassDocumentValidation: true }).catch(() => collection.updateOne({}, { $set: { at: old, cleanupProbe: true } }));
+  const content = async () => Object.fromEntries(await Promise.all(models.filter(({ modelName }) => modelName !== "AuditLog").map(async ({ modelName, collection }) => [modelName, JSON.stringify(await collection.find().sort({ _id: 1 }).toArray())])));
+  const before = await content();
+  assert.ok(Object.values(before).every((text) => text.includes("cleanupProbe")), "every collection holds an old record");
+  await mongoose.connection.collection("maintenance").deleteMany({});
+  assert.ok(await deleteAuditBeforeRetention() >= 1);
+  await deleteOldAudit();
+  assert.equal(await mongoose.connection.collection("auditlogs").countDocuments({ cleanupProbe: true }), 0);
+  assert.deepEqual(await content(), before);
 });

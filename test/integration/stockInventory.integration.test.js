@@ -7,6 +7,7 @@ const { once } = require("node:events");
 const { MongoMemoryReplSet } = require("mongodb-memory-server-core");
 const { replicaSetOptions } = require("../helpers/mongodbTestConfig");
 
+const ExchangeRate = require("../../models/ExchangeRate");
 const Product = require("../../models/Product");
 const StockMovement = require("../../models/StockMovement");
 const Sale = require("../../models/Sale");
@@ -36,6 +37,7 @@ test.before(async () => {
   for (const role of ["admin", "manager"]) {
     const user = await User.create({ username: `${role}-it`, email: `${role}@it.test`, password: "x", role });
     tokens[role] = generateToken(user);
+    if (role === "admin") await ExchangeRate.create({ rate: 2850, createdBy: user._id, effectiveFrom: new Date("2020-01-01") });
   }
 
   const app = express();
@@ -73,7 +75,7 @@ test("replaying an ambiguous sale request returns the original sale and changes 
     isWalkIn: true,
     customer: { name: "Client idempotent" },
     paymentMethod: "cash",
-    exchangeRate: 1,
+    exchangeRate: 2850,
     items: [{ productId: created.body._id, quantity: 2, price: 4 }],
   };
   const first = await api("POST", "/sales", body, "admin", { "X-Idempotency-Key": key });

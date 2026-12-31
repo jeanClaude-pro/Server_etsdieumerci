@@ -3,6 +3,7 @@ const router = express.Router();
 const { enqueueNotification } = require("../utils/notifications/service");
 const ExchangeRate = require("../models/ExchangeRate");
 const authMiddleware = require("../middleware/auth");
+const once = require("../middleware/once");
 const { requireAdminApproval } = require("../utils/changeRequests");
 const { canAccessPage, canDo } = require("../utils/accessPolicy");
 
@@ -110,7 +111,7 @@ router.get("/history", authMiddleware, async (req, res) => {
 });
 
 // CREATE new exchange rate (Admin only)
-router.post("/", authMiddleware, ...requireAdminApproval("rate.create", rateApproval.create, async (req, res) => {
+router.post("/", authMiddleware, once("rate.create"), ...requireAdminApproval("rate.create", rateApproval.create, async (req, res) => {
   try {
     if (!canProposeRate(req.user)) {
       return res.status(403).json({ 
@@ -127,22 +128,28 @@ router.post("/", authMiddleware, ...requireAdminApproval("rate.create", rateAppr
       });
     }
 
+    const startsAt = effectiveFrom ? new Date(effectiveFrom) : new Date();
+    if (!validRate(rate) || Number.isNaN(startsAt.getTime())) {
+      return res.status(400).json({ error: "Valid exchange rate is required" });
+    }
+
     const previous = await ExchangeRate.findOne({ isActive: true }).sort({ effectiveFrom: -1 }).lean();
-    // Deactivate all previous rates
-    await ExchangeRate.updateMany(
-      { isActive: true },
-      { isActive: false }
-    );
 
     // Create new active rate
     const newRate = new ExchangeRate({
-      rate: parseFloat(rate),
-      effectiveFrom: effectiveFrom ? new Date(effectiveFrom) : new Date(),
+      rate: Number(rate),
+      effectiveFrom: startsAt,
       createdBy: req.user.userId,
       notes: notes || ""
     });
 
     const savedRate = await newRate.save();
+    // The former rates end only once the new one is saved: a refused or
+    // interrupted change never leaves the shop without a rate.
+    await ExchangeRate.updateMany(
+      { isActive: true, _id: { $ne: savedRate._id } },
+      { isActive: false }
+    );
     res.locals.audit = {
       previousRate: previous?.rate || null,
       newRate: savedRate.rate,

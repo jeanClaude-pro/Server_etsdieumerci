@@ -3,6 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const AuditLog = require("../../models/AuditLog");
+const ExchangeRate = require("../../models/ExchangeRate");
 const Product = require("../../models/Product");
 const User = require("../../models/User");
 const generateToken = require("../../utils/generateToken");
@@ -16,6 +17,7 @@ test.before(async () => {
   for (const role of ["admin", "manager", "inventory_manager", "cashier_supervisor", "staff"]) {
     people[role] = String((await User.create({ username: role, email: `${role}@it.test`, password: "x", role }))._id);
   }
+  await ExchangeRate.create({ rate: 2800, createdBy: people.admin, effectiveFrom: new Date("2020-01-01") });
 });
 test.after(async () => { await app?.stop(); });
 test.beforeEach(async () => {

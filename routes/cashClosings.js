@@ -6,6 +6,7 @@ const mongoose = require("mongoose");
 const authMiddleware = require("../middleware/auth");
 const { validateObjectIdParam } = require("../middleware/security");
 const { requireAdmin, requirePageAccess } = require("../utils/accessPolicy");
+const { requireReportsAccess } = require("../utils/reportsAccess");
 const { requireAdminApproval } = require("../utils/changeRequests");
 const { addBusinessDays, businessDateEnd, businessDateStart, currentBusinessDate, nextBusinessDate, paginationMetadata, parsePagination } = require("../utils/queryHelpers");
 const CashClosing = require("../models/CashClosing");
@@ -213,7 +214,7 @@ router.get("/supervisors", requireAdmin, handle(async (_req, res) => {
 }));
 
 // Counted cash beside the net cash, for the reports page. Before "/:id".
-router.get("/counted", requireAdmin, handle(async (req, res) => {
+router.get("/counted", requireAdmin, requireReportsAccess, handle(async (req, res) => {
   const { from, to } = req.query;
   if (typeof from !== "string" || typeof to !== "string") throw new service.ClosingError(400, "INVALID_FILTER", "Période invalide");
   res.json({ success: true, data: await countedCash(from, to, service.reportedNow) });

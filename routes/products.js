@@ -4,6 +4,7 @@ const router = express.Router();
 const Product = require("../models/Product");
 const StockMovement = require("../models/StockMovement");
 const authMiddleware = require("../middleware/auth");
+const once = require("../middleware/once");
 const { canDo, requireAction, requirePageAccess } = require("../utils/accessPolicy");
 const { productFor } = require("../utils/stockPrivacy");
 const isAdmin = require("../middleware/isAdmin");
@@ -258,7 +259,7 @@ router.get("/:id", authMiddleware, requirePageAccess("/", "/sales", "/products")
 });
 
 // POST /api/products - Create a new product
-router.post("/", authMiddleware, requireAction("/products", "create"), async (req, res) => {
+router.post("/", authMiddleware, requireAction("/products", "create"), once("product.create"), async (req, res) => {
   try {
     const {
       name,
@@ -316,7 +317,7 @@ router.post("/", authMiddleware, requireAction("/products", "create"), async (re
 // A new delivery may be entered by whom an administrator allows; correcting the
 // stock stays an administrator's decision, like every correction.
 const requireMovementRight = (req, res, next) => (req.body?.type === "restock" && canDo(req.user, "/products", "restock") ? next() : isAdmin(req, res, next));
-router.post("/:id/stock-movements", authMiddleware, requireMovementRight, async (req, res) => {
+router.post("/:id/stock-movements", authMiddleware, requireMovementRight, once("stock.movement"), async (req, res) => {
   try {
     const type = String(req.body?.type || "");
     const quantity = Number(req.body?.quantity);

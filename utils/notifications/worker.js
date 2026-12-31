@@ -14,6 +14,7 @@ const NotificationOutbox = require("../../models/NotificationOutbox");
 const { notificationConfig } = require("./config");
 const hub = require("./hub");
 const service = require("./service");
+const { currentBusinessDate } = require("../queryHelpers");
 
 const LEASE_MS = 60 * 1000;
 const BUSY_POLL_MS = 1000;
@@ -74,11 +75,12 @@ async function failJob(job, workerId, error, config) {
   return permanent;
 }
 
-function createWorker({ workerId = hub.INSTANCE_ID, process: processJob = service.processOutboxJob } = {}) {
+function createWorker({ workerId = hub.INSTANCE_ID, process: processJob = service.processOutboxJob, newDay = service.startNewDay } = {}) {
   let running = false;
   let timer = null;
   let inFlight = 0;
   let loopActive = false;
+  let day = null; // business day already started by this process
   const pending = new Set();
 
   function schedule(delay) {
@@ -101,9 +103,21 @@ function createWorker({ workerId = hub.INSTANCE_ID, process: processJob = servic
     }
   }
 
+  // Seconds after midnight, and at every start: yesterday's notifications go.
+  // A failure is tried again at the next round and never holds the new ones.
+  async function startDay() {
+    if (day === currentBusinessDate()) return;
+    try {
+      ({ day } = await newDay());
+    } catch (error) {
+      console.error("Notification clean-up failed:", error?.name || "Error");
+    }
+  }
+
   async function loop() {
     if (!running || loopActive) return;
     loopActive = true;
+    await startDay();
     let claimedAny = false;
     try {
       const config = notificationConfig();

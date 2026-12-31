@@ -6,7 +6,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
 const express = require("express");
-const { mockSessionStore, tokenFor } = require("./helpers/auth");
+const { reportsHeaders, mockSessionStore, tokenFor } = require("./helpers/auth");
 const { preventNoSqlInjection } = require("../middleware/security");
 const CashClosing = require("../models/CashClosing");
 const User = require("../models/User");
@@ -48,7 +48,7 @@ async function start(t, role) {
   const server = app.listen(0);
   await once(server, "listening");
   t.after(() => server.close());
-  const get = async (query, headers = { Authorization: `Bearer ${tokenFor(id)}` }) => {
+  const get = async (query, headers = reportsHeaders(tokenFor(id))) => {
     const response = await fetch(`http://127.0.0.1:${server.address().port}/api/cash-closings/counted?${query}`, { headers });
     return { status: response.status, body: await response.json() };
   };

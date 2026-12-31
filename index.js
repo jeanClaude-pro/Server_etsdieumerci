@@ -17,9 +17,11 @@ const { preventNoSqlInjection } = require("./middleware/security");
 const auditTrail = require("./middleware/auditTrail");
 const { validateReceiptTokenConfiguration } = require("./utils/receiptTokenCrypto");
 const { notificationConfig } = require("./utils/notifications/config");
+const { auditRetentionDays, startAuditCleanup } = require("./utils/auditRetention");
 
 try {
   validateReceiptTokenConfiguration();
+  auditRetentionDays();
   // Notification settings (retention, limits, VAPID keys) are checked now so
   // a bad value stops the start instead of failing later in the background.
   const notifications = notificationConfig();
@@ -45,6 +47,15 @@ if (process.env.JWT_SECRET.length < 32) {
   console.error("Server configuration error: JWT_SECRET must be at least 32 characters");
   process.exit(1);
 }
+// The example of .env.example is public: anyone could sign a session with it.
+if (isProduction && /change-me/i.test(process.env.JWT_SECRET)) {
+  console.error("Server configuration error: JWT_SECRET is still the example value");
+  process.exit(1);
+}
+// One forgotten background task must not stop the till for everybody.
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled rejection:", reason?.stack || reason);
+});
 
 // Middleware
 app.disable("x-powered-by");
@@ -55,6 +66,35 @@ if (!Number.isInteger(trustProxyHops) || trustProxyHops < 0 || trustProxyHops > 
 }
 app.set("trust proxy", trustProxyHops);
 app.use(helmet({ crossOriginResourcePolicy: { policy: "same-site" } }));
+// Before everything that may refuse a request, so that the app can read the
+// refusal (429, 413…) instead of taking it for a lost connection.
+const configuredOrigins = (process.env.CLIENT_URL || "").split(",").map((value) => value.trim().replace(/\/$/, "")).filter(Boolean);
+const developmentOrigins = ["http://localhost:5173", "http://127.0.0.1:5173"];
+const allowedOrigins = new Set(isProduction ? configuredOrigins : [...developmentOrigins, ...configuredOrigins]);
+if (isProduction && allowedOrigins.size === 0) {
+  console.error("Server configuration error: CLIENT_URL is required in production");
+  process.exit(1);
+}
+
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.has(origin.replace(/\/$/, ""))) return callback(null, true);
+    return callback(new Error("Origin not allowed by CORS"));
+  },
+  methods: ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Authorization", "Content-Type", "Accept", "X-Requested-With", "X-Idempotency-Key", "X-Reports-Access"],
+  credentials: false,
+  optionsSuccessStatus: 200,
+}));
+
+app.use((req, res, next) => {
+  if (!isProduction || req.secure || req.get("x-forwarded-proto") === "https") return next();
+  if (req.method === "GET" || req.method === "HEAD") {
+    return res.redirect(308, `https://${req.get("host")}${req.originalUrl}`);
+  }
+  return res.status(426).json({ message: "HTTPS required" });
+});
+
 app.use(express.json({ limit: "256kb" }));
 app.use((error, _req, res, next) => {
   if (error?.type === "entity.parse.failed") {
@@ -65,6 +105,8 @@ app.use((error, _req, res, next) => {
   }
   next(error);
 });
+// A request without a body reads as an empty one, never as an error.
+app.use((req, _res, next) => { req.body ??= {}; next(); });
 // Production: one short line per request, without user agents or referrers.
 app.use(morgan(isProduction ? ":remote-addr :method :url :status :response-time ms" : "dev"));
 
@@ -93,34 +135,6 @@ app.use("/api", (_req, res, next) => {
 // Security journal: observes every API request once its response is sent.
 app.use("/api", auditTrail);
 app.use(preventNoSqlInjection);
-
-// Allow all origins with explicit headers so Authorization is never stripped
-const configuredOrigins = (process.env.CLIENT_URL || "").split(",").map((value) => value.trim().replace(/\/$/, "")).filter(Boolean);
-const developmentOrigins = ["http://localhost:5173", "http://127.0.0.1:5173"];
-const allowedOrigins = new Set(isProduction ? configuredOrigins : [...developmentOrigins, ...configuredOrigins]);
-if (isProduction && allowedOrigins.size === 0) {
-  console.error("Server configuration error: CLIENT_URL is required in production");
-  process.exit(1);
-}
-
-app.use(cors({
-  origin(origin, callback) {
-    if (!origin || allowedOrigins.has(origin.replace(/\/$/, ""))) return callback(null, true);
-    return callback(new Error("Origin not allowed by CORS"));
-  },
-  methods: ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Authorization", "Content-Type", "Accept", "X-Requested-With", "X-Idempotency-Key"],
-  credentials: false,
-  optionsSuccessStatus: 200,
-}));
-
-app.use((req, res, next) => {
-  if (!isProduction || req.secure || req.get("x-forwarded-proto") === "https") return next();
-  if (req.method === "GET" || req.method === "HEAD") {
-    return res.redirect(308, `https://${req.get("host")}${req.originalUrl}`);
-  }
-  return res.status(426).json({ message: "HTTPS required" });
-});
 
 // Lightweight, uncached reachability check. A successful response proves that
 // DNS, TLS, CORS, the reverse proxy and this Express process are all reachable.
@@ -214,6 +228,7 @@ mongoose
     const notificationWorker = notificationConfig().enabled ? createWorker() : null;
     const notificationRelay = notificationConfig().enabled ? startRelay() : null;
     notificationWorker?.start();
+    const auditCleanup = startAuditCleanup();
 
     let shuttingDown = false;
     const shutdown = async (signal) => {
@@ -221,6 +236,7 @@ mongoose
       shuttingDown = true;
       console.info(`${signal} received: shutting down`);
       notificationHub.closeAll("shutdown");
+      auditCleanup.stop();
       // Stop accepting work, then let in-flight responses finish so their
       // `finish` audit hooks are registered before the journal is drained.
       const serverClosed = new Promise((resolve) => server.close(resolve));
@@ -236,6 +252,9 @@ mongoose
     process.once("SIGINT", () => void shutdown("SIGINT"));
     // An early version of the cash closing allowed one opening per day only.
     mongoose.connection.collection("entries").dropIndex("one_opening_per_day").catch(() => {});
+    // Earlier versions let the database itself delete old audit entries; it would
+    // go on with its old number of days. utils/auditRetention.js does it now.
+    mongoose.connection.collection("auditlogs").dropIndex("audit_retention").catch(() => {});
     // Start the stock ledger for products it does not cover yet (first run
     // after deployment, or products inserted directly into the database).
     // Idempotent, never changes a stock value, and does not delay startup.
