@@ -42,7 +42,8 @@ function query(run) {
 
 async function start(t, role) {
   mockSessionStore(t);
-  const id = "b".repeat(24);
+  // The router keeps its per-user rate limiter across test servers.
+  const id = new User()._id.toString();
   t.mock.method(User, "findById", async () => ({ _id: id, username: "u", role, isActive: true, tokenVersion: 0, permissions: [], actionPermissions: [] }));
   for (const [Model, data] of rows) {
     t.mock.method(Model, "findOne", (filter) => query(() => data.find((row) => new Query(filter).test(row)) || null));
@@ -84,6 +85,15 @@ test("unknown codes, opening cash and odd values find nothing", async (t) => {
   for (const value of [createReceiptToken(), createCode(), createCode("TRF:"), "SALE-2", "REPORT-2026-12-01-2026-12-02-USD", "", "a b", ".*", { $ne: null }, null, "x".repeat(500)]) {
     assert.equal((await find(value)).status, 404, String(value));
   }
+});
+
+test("receipt lookup limits an administrator even across fresh sessions", async (t) => {
+  const find = await start(t, "admin");
+  for (let i = 0; i < 60; i++) assert.equal((await find("SALE-2")).status, 404);
+  const blocked = await find(token);
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.body.code, "TOO_MANY_ATTEMPTS");
+  assert.equal(blocked.body.receipt, undefined);
 });
 
 test("nobody but an administrator can look a receipt up", async (t) => {

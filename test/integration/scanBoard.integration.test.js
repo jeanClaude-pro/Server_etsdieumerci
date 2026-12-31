@@ -30,6 +30,18 @@ test("sale, payment scan, exit scan: the sales history follows", async () => {
   }, cashier), 201);
   assert.equal((await receipt()).paymentStatus, "pending");
 
+  // Possessing the QR and permission to approve it do not grant financial lookup.
+  const lookup = (who, token) => app.api("POST", "/receipts/lookup", { token }, who);
+  const denied = await lookup(cashier, sale.receiptToken);
+  assert.equal(denied.status, 403);
+  assert.equal(denied.body.receipt, undefined);
+  const before = await Sale.findById(sale._id).lean();
+  const found = ok(await lookup(admin, sale.receiptToken)).receipt;
+  assert.deepEqual([found.number, found.amountUSD, found.paid, found.out], [sale.saleId, 20, false, false]);
+  assert.doesNotMatch(JSON.stringify(found), /EDM1:|tokenHash|tokenCiphertext|approvalKey|scanKey/);
+  assert.deepEqual(ok(await lookup(admin, `REF:${sale.saleId}`)).receipt, found);
+  assert.deepEqual(await Sale.findById(sale._id).lean(), before);
+
   const scan = (mode, who, key = crypto.randomUUID()) => app.api("POST", `/sales/receipt/${mode}`, { token: sale.receiptToken }, who, { "X-Idempotency-Key": key });
   const key = crypto.randomUUID();
   assert.equal(ok(await scan("approve", cashier, key)).code, "APPROVED");

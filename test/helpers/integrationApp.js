@@ -14,7 +14,7 @@ const ROUTERS = {
   live: "live", auth: "auth", users: "users", products: "products", sales: "sales", customers: "customers", categories: "categories",
   print: "print", entries: "entries", expenses: "expenses", "exchange-rates": "exchangeRates", analytics: "analytics",
   approvals: "approvals", "cash-closings": "cashClosings", creditors: "creditors", dashboard: "dashboard",
-  notifications: "notifications", settings: "settings", audit: "audit", "stock-transfers": "stockTransfers",
+  notifications: "notifications", receipts: "receipts", settings: "settings", audit: "audit", "stock-transfers": "stockTransfers",
 };
 
 async function startIntegrationApp(dbName) {
