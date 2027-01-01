@@ -224,6 +224,24 @@ Rules in `utils/expenseReceipts.js`; separate from the receipts of sales.
 - The money still counts from the validation: reports and cash closing do not read `payout`.
 - Every print is kept in `expense_receipts`, with a hash of its code.
 
+## Receipt of an entry
+
+- A new entry carries `reception`: `pending` → `received`. `POST /api/entries` and `POST /api/entries/:id/receipt` return
+  the code of the QR (`ENT:` + 16 characters), the same on both papers. `POST /api/entries/reception/scan` confirms the
+  money once. An edited entry gets a new code; the former paper is refused, and so is a deleted entry.
+- The role `cashier_supervisor` alone may scan `DEP:` and `ENT:` codes (`requireCashDesk`), administrators included in the refusal.
+- The scan is a control added to the entry. It does not change any total: an active entry counts as before.
+
+## Totals
+
+- Every total of a list comes from MongoDB (`utils/recordTotals.js`), over the whole period and not the page on screen.
+  A sale counts when `completed` only (`VALID_SALE_MATCH`), an expense when `validated`, an entry when `active`; whatever is voided,
+  refunded, replaced, rejected, deleted or reversed never does.
+- An edit proposed by anybody but an administrator changes nothing until an administrator accepts it. Accepted, it
+  rewrites the sale: its last version is the one counted, once, on the day of the sale.
+- Period lists: `GET /api/customers`, `/creditors/overview`, `/products/movements` (admin), `/exchange-rates/history`,
+  `/approvals/history`. `export=1` raises a page to 500 records for the PDF.
+
 ## Cash closing
 
 Rules in `utils/cashClosing.js`, figures in `utils/cashFlow.js`, routes under `/api/cash-closings`.
@@ -236,6 +254,7 @@ Rules in `utils/cashClosing.js`, figures in `utils/cashFlow.js`, routes under `/
 - The expected physical cash only explains the closing, on the reports page: opening cash, other payment methods, payments confirmed another day, rate effect, and what stays unexplained (`GET /counted`).
 - Carry-forward creates one `Entry` (two for an earlier closing with francs) with `classification: "CASH_CARRY_FORWARD"`, dated at the start of the next business day, or of the day given as `destinationDate` (up to 31 days ahead) (`carryForward.postedAt` is the real time). Every total of entries must filter with `EXTERNAL_ENTRY_MATCH`.
 - `POST /:id/withdraw` marks the validated cash as taken: no entry, no expense, no change of any total; the next day opens at zero. It can still be put back with a carry-forward.
+- What a day starts with, and why, comes from `utils/openingState.js` (carried, not carried, rejected, put aside, empty, waiting, none). Reports and closings always show the starting cash, zero included, with that reason.
 - `cash_closing_events` is the permanent history. It has no retention setting.
 
 Deployment: deploy the server before the client. No data migration: new collections and indexes are created at start, existing records are not modified. MongoDB must be a replica set (Atlas is).

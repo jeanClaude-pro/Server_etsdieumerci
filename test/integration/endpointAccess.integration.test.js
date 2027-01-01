@@ -35,7 +35,7 @@ const ACCESS = {
   "PUT /users/:userId/status": ADMIN, "DELETE /users/:userId": ADMIN, "PUT /users/:userId/access": ADMIN,
   "POST /users/:userId/revoke-sessions": ADMIN,
 
-  "GET /products": SHOP, "GET /products/:id": SHOP, "GET /products/:id/stock-card": ADMIN, "POST /products": ADMIN,
+  "GET /products": SHOP, "GET /products/:id": SHOP, "GET /products/:id/stock-card": ADMIN, "GET /products/movements": ADMIN, "POST /products": ADMIN,
   "POST /products/:id/stock-movements": ADMIN, "PUT /products/:id": ADMIN, "DELETE /products/:id": ADMIN,
   "GET /categories": SIGNED_IN, "POST /categories": ADMIN,
   "GET /customers": ADMIN, "GET /customers/:id": ADMIN, "GET /customers/phone/:phone": SHOP, "POST /customers/:id/recalculate": ADMIN,
@@ -51,6 +51,7 @@ const ACCESS = {
   "GET /entries": SHOP, "POST /entries": SHOP, "GET /entries/:id": SHOP, "GET /entries/:id/history": SHOP, "GET /entries/stats/daily": SHOP,
   "GET /entries/stats/summary": SHOP, "GET /entries/category/:category": SHOP, "GET /entries/source/:source": SHOP, "GET /entries/payment/:method": SHOP,
   "GET /entries/user/me": SHOP, "GET /entries/permissions/me": SHOP,
+  "POST /entries/:id/receipt": SHOP, "POST /entries/reception/scan": ["cashier_supervisor"],
   "PUT /entries/:id": ADMIN, "DELETE /entries/:id": ADMIN, "PATCH /entries/:id/restore": ADMIN,
 
   "GET /expenses": SHOP, "POST /expenses": SHOP, "GET /expenses/:id": SHOP, "PUT /expenses/:id": SHOP, "DELETE /expenses/:id": SHOP,
@@ -62,7 +63,7 @@ const ACCESS = {
   "GET /exchange-rates/current": SIGNED_IN, "GET /exchange-rates/history": RATE, "POST /exchange-rates": RATE, "PUT /exchange-rates/:id": RATE,
   "PATCH /exchange-rates/:id/deactivate": RATE,
   "GET /analytics/summary": ADMIN, "GET /analytics/cash-position": ADMIN, "GET /analytics/timeseries": ADMIN,
-  "GET /approvals/pending": ADMIN, "GET /approvals/mine": SIGNED_IN, "POST /approvals/:id/decision": ADMIN,
+  "GET /approvals/pending": ADMIN, "GET /approvals/history": ADMIN, "GET /approvals/mine": SIGNED_IN, "POST /approvals/:id/decision": ADMIN,
 
   "GET /cash-closings/today": CASH, "PUT /cash-closings/draft": CASH, "POST /cash-closings": CASH, "POST /cash-closings/:id/resubmit": CASH,
   "POST /cash-closings/:id/correction": CASH,
@@ -75,7 +76,7 @@ const ACCESS = {
   "POST /stock-transfers/:id/decision": ADMIN,
 
   "GET /creditors/selector": SHOP, "GET /creditors": ADMIN, "POST /creditors": ADMIN, "PUT /creditors/:id": ADMIN, "PATCH /creditors/:id/archive": ADMIN,
-  "POST /creditors/:id/loans": ADMIN, "GET /creditors/:id/history": ADMIN,
+  "POST /creditors/:id/loans": ADMIN, "GET /creditors/:id/history": ADMIN, "GET /creditors/overview": ADMIN,
   "GET /dashboard/summary": ADMIN, "GET /dashboard/stock-alerts": ADMIN,
 
   "GET /notifications": ADMIN, "GET /notifications/unread-count": ADMIN, "PATCH /notifications/read-all": ADMIN, "DELETE /notifications/read": ADMIN,
@@ -161,7 +162,7 @@ test("each role reaches its own endpoints and is refused by all the others", asy
 
 // What each module, and each action in it, opens for a user it is given to.
 // Everything else must stay closed: opening "Articles" gives no sale.
-const cash = ["GET /entries", "GET /entries/:id", "GET /entries/:id/history", "GET /entries/stats/daily", "GET /entries/stats/summary", "GET /entries/category/:category",
+const cash = ["GET /entries", "POST /entries/:id/receipt", "GET /entries/:id", "GET /entries/:id/history", "GET /entries/stats/daily", "GET /entries/stats/summary", "GET /entries/category/:category",
   "GET /entries/source/:source", "GET /entries/payment/:method", "GET /entries/user/me", "GET /entries/permissions/me"];
 const spent = ["GET /expenses", "GET /expenses/:id", "GET /expenses/:id/history", "GET /expenses/stats/summary", "GET /expenses/recipient/:phone", "GET /expenses/status/:status",
   "GET /expenses/permissions/me", "GET /creditors/selector"];
@@ -189,11 +190,11 @@ const OPENS = {
   "/products restock": [], // depends on the movement: next test
   "/customers": ["GET /customers", "GET /customers/:id", "GET /customers/phone/:phone", "GET /customers/stats/top"],
   "/payment-approval": ["GET /sales/:id", "POST /sales/receipt/approve"],
-  "/payment-approval expenses": ["POST /expenses/payout/scan"],
+  "/payment-approval expenses": [], // the scans of entries and expenses stay with the cashier supervisor
   "/payment-verification": ["GET /sales/:id", "POST /sales/receipt/verify", "POST /stock-transfers/exit/scan"],
   "/reports": ["GET /analytics/summary", "GET /analytics/cash-position", "GET /analytics/timeseries"],
   "/reports/cash-closing": ["GET /cash-closings/today", "PUT /cash-closings/draft", "POST /cash-closings", "POST /cash-closings/:id/resubmit", "POST /cash-closings/:id/correction"],
-  "/remboursements": ["GET /creditors", "GET /creditors/:id/history", "GET /creditors/selector"],
+  "/remboursements": ["GET /creditors", "GET /creditors/overview", "GET /creditors/:id/history", "GET /creditors/selector"],
   "/remboursements create": ["POST /creditors"],
   "/remboursements loan": ["POST /creditors/:id/loans"],
 };

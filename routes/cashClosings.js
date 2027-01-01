@@ -17,6 +17,7 @@ const Expense = require("../models/Expense");
 const service = require("../utils/cashClosing");
 const { OUTCOME_FILTERS, RESULT_EXPRESSION, withClosingResult } = require("../utils/closingResult");
 const { aggregatePeriod } = require("../utils/periodReport");
+const { openingState } = require("../utils/openingState");
 const { countedCash } = require("../utils/countedCash");
 
 const router = express.Router();
@@ -224,12 +225,13 @@ router.get("/counted", requireAdmin, requireReportsAccess, handle(async (req, re
 // as it stands now, so a change made since the closing is always shown.
 router.get("/:id", requireAdmin, handle(async (req, res) => {
   const { closing, figures } = await service.recheckClosing(req.params.id);
-  const [events, entries, correctionPending, report] = await Promise.all([
+  const [events, entries, correctionPending, report, opening] = await Promise.all([
     CashClosingEvent.find({ closing: closing._id }).sort({ at: -1, _id: -1 }).limit(100).lean(),
     Entry.find({ classification: "CASH_CARRY_FORWARD", "carryForward.closing": closing._id })
       .select("entryId status enteredAmount enteredCurrency carryForward createdAt").sort({ _id: 1 }).lean(),
     service.hasPendingCorrection(closing._id),
     aggregatePeriod({ $gte: businessDateStart(closing.businessDate), $lte: businessDateEnd(closing.businessDate) }),
+    openingState(closing.businessDate),
   ]);
   const today = currentBusinessDate();
   const destinationDate = nextBusinessDate(closing.businessDate);
@@ -240,7 +242,7 @@ router.get("/:id", requireAdmin, handle(async (req, res) => {
     closing,
     // The same amounts as under "Rapports" for that day, whatever changed since the count.
     reported: service.reported(closing, figures),
-    report,
+    report: { ...report, opening },
     live: {
       theoreticalNetCashUSD: figures.netCash.netUSD,
       expectedNativeUSD: figures.physical.expectedUSD,

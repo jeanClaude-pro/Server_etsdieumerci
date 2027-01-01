@@ -1,8 +1,10 @@
+process.env.RECEIPT_TOKEN_ENCRYPTION_KEY ||= Buffer.alloc(32, 7).toString("base64");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const express = require("express");
 const { reportsHeaders, tokenFor: sessionToken, mockSessionStore } = require("./helpers/auth");
 const { once } = require("node:events");
+const CashClosing = require("../models/CashClosing");
 const Entry = require("../models/Entry");
 const ExchangeRate = require("../models/ExchangeRate");
 const User = require("../models/User");
@@ -52,6 +54,8 @@ test("authenticated entry is saved, searchable, and included in analytics", asyn
     assert.equal(pipeline[1].$group.amount.$sum, "$amount");
     return [{ count: selected.length, amount }];
   });
+  const nothing = { sort: () => nothing, select: () => nothing, lean: async () => null };
+  for (const Model of [Entry, CashClosing]) t.mock.method(Model, "findOne", () => nothing);
   t.mock.method(Sale, "aggregate", () => ({ allowDiskUse: async () => [] }));
   t.mock.method(Expense, "aggregate", async () => []);
   t.mock.method(Loan, "aggregate", async () => []);
@@ -74,6 +78,8 @@ test("authenticated entry is saved, searchable, and included in analytics", asyn
   assert.equal(created.status, 201);
   const saved = await created.json();
   assert.equal(saved.createdBy, userId);
+  assert.match(saved.receiptToken, /^ENT:[0-9A-HJKMNP-TV-Z]{16}$/, "the code of the two papers");
+  assert.deepEqual(Object.keys(saved.reception).sort(), ["receivedAt", "receivedByName", "status"], "nothing secret is sent");
   assert.equal(saved.status, "active");
   assert.equal(saved.paymentMethod, "transfer");
   assert.equal(saved.amount, 12000 / 2850);
@@ -84,7 +90,7 @@ test("authenticated entry is saved, searchable, and included in analytics", asyn
     assert.equal(response.status, 200);
     const history = await response.json();
     assert.equal(history.data[0].entryId, saved.entryId);
-    assert.equal(history.summary.totalAmount, saved.amount);
+    assert.equal(history.summary.totalAmount, 4.21, "to the cent, as shown");
   }
   // Another day is administrator-only (utils/historyScope.js).
   assert.equal((await fetch(`${base}/entries?date=2026-09-28`, { headers })).status, 403);

@@ -31,7 +31,7 @@ const TITLES = {
   "cash.entry_restored": { fr: "Entrée de caisse restaurée", en: "Cash-in restored" },
   "cash.closing_submitted": { fr: "Clôture de caisse soumise", en: "Cash closing submitted" },
   "cash.closing_review_required": { fr: "Clôture de caisse à revoir", en: "Cash closing needs review" },
-  "cash.withdrawn": { fr: "Caisse marquée comme retirée", en: "Cash marked as taken" },
+  "cash.withdrawn": { fr: "Caisse non reportée : le jour suivant commence à zéro", en: "Cash not carried over: the next day starts at zero" },
   "cash.carried_forward": { fr: "Caisse reportée", en: "Cash carried forward" },
   "debt.creditor_created": { fr: "Nouveau créancier", en: "New creditor" },
   "debt.recorded": { fr: "Nouvelle dette enregistrée", en: "New debt recorded" },

@@ -6,6 +6,8 @@ const mongoose = require("mongoose");
 const authMiddleware = require("../middleware/auth");
 const { requireAdmin } = require("../utils/accessPolicy");
 const ChangeRequest = require("../models/ChangeRequest");
+const Sale = require("../models/Sale");
+const { buildTimeframeFilter, paginationMetadata, parsePagination } = require("../utils/queryHelpers");
 const {
   ApprovalError,
   approveChangeRequest,
@@ -36,6 +38,43 @@ router.get("/pending", requireAdmin, async (_req, res) => {
   } catch (error) {
     console.error("Approval queue error:", error?.message || error);
     return res.status(500).json({ error: "Impossible de charger les demandes en attente" });
+  }
+});
+
+// GET /api/approvals/history?from=&to= — every decision of a period, sales included (admin).
+router.get("/history", requireAdmin, async (req, res) => {
+  let range;
+  try {
+    range = buildTimeframeFilter(req.query).createdAt;
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
+  const { page, limit, skip } = parsePagination(req.query);
+  try {
+    const [facet = {}] = await ChangeRequest.aggregate([
+      { $match: { status: { $in: ["approved", "rejected"] }, reviewedAt: range } },
+      { $project: { action: 1, resourceType: 1, reference: 1, reason: 1, status: 1, requestedByName: 1, requestedAt: 1, reviewedByName: 1, reviewedAt: 1, reviewNote: 1 } },
+      // Modified sales keep their own history of decisions.
+      { $unionWith: { coll: Sale.collection.name, pipeline: [
+        { $match: { "saleEditApprovalHistory.reviewedAt": range } },
+        { $unwind: "$saleEditApprovalHistory" },
+        { $match: { "saleEditApprovalHistory.reviewedAt": range } },
+        { $replaceRoot: { newRoot: { $mergeObjects: [
+          { action: "sale.update", resourceType: "sale", reference: "$saleId" },
+          { _id: "$saleEditApprovalHistory._id", reason: "$saleEditApprovalHistory.reason", status: "$saleEditApprovalHistory.status", requestedByName: "$saleEditApprovalHistory.requestedByName", requestedAt: "$saleEditApprovalHistory.requestedAt", reviewedByName: "$saleEditApprovalHistory.reviewedByName", reviewedAt: "$saleEditApprovalHistory.reviewedAt", reviewNote: "$saleEditApprovalHistory.reviewNote" },
+        ] } } },
+      ] } },
+      { $facet: {
+        rows: [{ $sort: { reviewedAt: -1, _id: -1 } }, { $skip: skip }, { $limit: limit }],
+        totals: [{ $group: { _id: "$status", count: { $sum: 1 } } }],
+      } },
+    ]);
+    const counts = Object.fromEntries((facet.totals || []).map((row) => [row._id, row.count]));
+    const summary = { approved: counts.approved || 0, rejected: counts.rejected || 0 };
+    return res.json({ success: true, data: facet.rows || [], summary, pagination: paginationMetadata(page, limit, summary.approved + summary.rejected) });
+  } catch (error) {
+    console.error("Approval history error:", error?.message || error);
+    return res.status(500).json({ error: "Impossible de charger les demandes" });
   }
 });
 

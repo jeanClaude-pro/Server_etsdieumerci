@@ -239,6 +239,8 @@ test("every modification route reachable by a non-administrator is gated or crea
     "POST /sales/receipt/approve", "POST /sales/receipt/verify",
     // The expense itself does not change: its receipt is printed, then scanned.
     "POST /expenses/:id/receipt", "POST /expenses/payout/scan",
+    // The same for an entry: its papers are printed, then one is scanned.
+    "POST /entries/:id/receipt", "POST /entries/reception/scan",
     // Records an administrator may let a user add (utils/accessCatalogue.js);
     // of the stock movements, deliveries only (see moduleAccess.integration).
     "POST /products/", "POST /products/:id/stock-movements", "POST /categories/", "POST /creditors/", "POST /creditors/:id/loans",

@@ -6,7 +6,7 @@ const authMiddleware = require("../middleware/auth");
 const { requireRole, validateObjectIdParam } = require("../middleware/security");
 const StockTransfer = require("../models/StockTransfer");
 const { canDo, requireAction, requireAdmin, requirePageAccess } = require("../utils/accessPolicy");
-const { paginationMetadata, parsePagination } = require("../utils/queryHelpers");
+const { buildTimeframeFilter, paginationMetadata, parsePagination } = require("../utils/queryHelpers");
 const { requestKeyOf } = require("../utils/requestKey");
 const { StockChangeError } = require("../utils/stockLedger");
 const service = require("../utils/stockTransfers");
@@ -111,7 +111,13 @@ router.get("/", handle(async (req, res) => {
   const status = req.query.status ? String(req.query.status) : "";
   if (status && status !== "to_control" && !StockTransfer.STATUSES.includes(status)) return res.status(400).json({ error: "Filtre de statut invalide" });
   const { page, limit, skip } = parsePagination(req.query, 20, 50);
-  const { data, total, pendingCount, toControlCount } = await service.listTransfers(req.user, { status, skip, limit });
+  let period;
+  try {
+    period = buildTimeframeFilter(req.query, "requestedAt", false);
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
+  const { data, total, pendingCount, toControlCount } = await service.listTransfers(req.user, { status, skip, limit, period });
   res.json({ success: true, data, pendingCount, toControlCount, pagination: paginationMetadata(page, limit, total) });
 }));
 

@@ -1,6 +1,7 @@
 // What a receipt is, whatever its kind:
 //   EDM1:…  sale            (utils/receiptTokenCrypto.js)
 //   DEP:…   expense         (utils/expenseReceipts.js)
+//   ENT:…   entry           (utils/entryReceipts.js)
 //   TRF:…   transfer slip   (utils/stockTransfers.js)
 //   REF:<number>, or the number alone: entries, PDF copies, and typing by hand.
 // "REF:" gives no right to anything: the other scans refuse it.
@@ -14,7 +15,7 @@ const { hashCode } = require("./expenseReceipts");
 const { businessDateOf } = require("./queryHelpers");
 const { hashReceiptToken, normalizeReceiptToken } = require("./receiptTokenCrypto");
 
-const CODE = /^(DEP|TRF):[0-9A-HJKMNP-TV-Z]{16}$/;
+const CODE = /^(DEP|ENT|TRF):[0-9A-HJKMNP-TV-Z]{16}$/;
 const NUMBER = /^[A-Za-z0-9_-]{4,64}$/;
 
 const money = ({ amount, enteredAmount, enteredCurrency, amountUSD }) => ({ amountUSD: amountUSD ?? amount, enteredAmount: enteredAmount ?? amount, enteredCurrency: enteredCurrency || "USD" });
@@ -44,7 +45,7 @@ const expense = (record, obsolete = false) => record && {
   paid: record.payout?.status === "paid",
   obsolete,
 };
-const entry = (record) => record && {
+const entry = (record, obsolete = false) => record && {
   ...base("entry", record, record.entryId, record.createdAt),
   ...money(record),
   person: record.receivedFrom?.name || "",
@@ -54,6 +55,8 @@ const entry = (record) => record && {
   description: record.description || "",
   source: record.source,
   category: record.category,
+  // The money of a recent entry, scanned by the cashier supervisor.
+  ...(record.reception ? { paid: record.reception.status === "received", obsolete } : {}),
 };
 const transfer = (record) => record && {
   ...base("transfer", record, record.number, record.reviewedAt || record.requestedAt),
@@ -90,6 +93,11 @@ async function findReceipt(value) {
   const code = text.toUpperCase();
   if (CODE.test(code)) {
     if (code.startsWith("TRF:")) return transfer(await StockTransfer.findOne({ "exit.codeHash": hashCode(code) }).lean()) || null;
+    if (code.startsWith("ENT:")) {
+      const codeHash = hashCode(code);
+      const find = (filter) => Entry.findOne(filter).populate("createdBy", "username").lean();
+      return entry(await find({ "reception.codeHash": codeHash })) || entry(await find({ "reception.formerHashes": codeHash }), true) || null;
+    }
     const receipt = await ExpenseReceipt.findOne({ tokenHash: hashCode(code) }).lean();
     return receipt ? expense(await Expense.findById(receipt.expense).lean(), receipt.status === "revoked") || null : null;
   }

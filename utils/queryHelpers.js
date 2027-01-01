@@ -6,8 +6,12 @@ function parsePositiveInteger(value, fallback) {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+/** Rows a PDF export reads at once, so that a whole year is not hundreds of requests. */
+const EXPORT_LIMIT = 500;
+
 function parsePagination(query, defaultLimit = 50, maxLimit = 100) {
   const page = parsePositiveInteger(query.page, 1);
+  if (query.export === "1") return { page, limit: EXPORT_LIMIT, skip: (page - 1) * EXPORT_LIMIT };
   const requestedLimit = parsePositiveInteger(query.limit, defaultLimit);
   const limit = Math.min(requestedLimit, maxLimit);
 

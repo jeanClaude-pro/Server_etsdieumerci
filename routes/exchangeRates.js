@@ -6,6 +6,7 @@ const authMiddleware = require("../middleware/auth");
 const once = require("../middleware/once");
 const { requireAdminApproval } = require("../utils/changeRequests");
 const { canAccessPage, canDo } = require("../utils/accessPolicy");
+const { buildTimeframeFilter, paginationMetadata, parsePagination } = require("../utils/queryHelpers");
 
 // ==================== ADMINISTRATOR APPROVAL ====================
 // Whoever has the "propose" action may propose a new rate, a correction or a deactivation; the rate
@@ -97,13 +98,20 @@ router.get("/history", authMiddleware, async (req, res) => {
       });
     }
 
-    const limit = Math.min(200, Math.max(1, Number.parseInt(req.query.limit, 10) || 50));
-    const history = await ExchangeRate.getRateHistory(limit);
+    // The rates set during a period (from/to, date, year, month); all of them without one.
+    let filter;
+    try {
+      filter = buildTimeframeFilter(req.query, "effectiveFrom", false);
+    } catch (error) {
+      return res.status(400).json({ error: error.message });
+    }
+    const { page, limit, skip } = parsePagination(req.query, 50, 200);
+    const [history, total] = await Promise.all([
+      ExchangeRate.find(filter).sort({ effectiveFrom: -1, _id: -1 }).skip(skip).limit(limit).populate("createdBy", "username email").lean(),
+      ExchangeRate.countDocuments(filter),
+    ]);
 
-    res.json({
-      history,
-      total: history.length
-    });
+    res.json({ history, total, pagination: paginationMetadata(page, limit, total) });
   } catch (error) {
     console.error("Error fetching exchange rate history:", error);
     res.status(500).json({ error: "Failed to fetch rate history" });

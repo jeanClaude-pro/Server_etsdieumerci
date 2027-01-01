@@ -4,7 +4,7 @@ const Expense = require("../models/Expense");
 const Creditor = require("../models/Creditor");
 const mongoose = require("mongoose");
 const authMiddleware = require("../middleware/auth");
-const { requireAction, requireAdmin, requirePageAccess } = require("../utils/accessPolicy");
+const { requireAction, requireAdmin, requireCashDesk, requirePageAccess } = require("../utils/accessPolicy");
 const { limitHistoryToToday, limitRecordToToday } = require("../utils/historyScope");
 const { publicError, sendEmail } = require("../utils/emailService");
 const { requestKeyOf, withoutRequestKey } = require("../utils/requestKey");
@@ -12,6 +12,8 @@ const { RATE_CHANGED, usesCurrentRate } = require("../utils/currentRate");
 const { normalizeAmountSnapshot } = require("../utils/salePricing");
 const { UNSUPPORTED_PAYMENT_METHOD, expensePaymentFilter, expensePaymentMethod } = require("../utils/paymentMethods");
 const { calculateValidationRate } = require("../utils/financialCalculations");
+const { EXPENSE_SUMMARY, amountTotals, dailyTotals } = require("../utils/recordTotals");
+const { round2 } = require("../utils/profitPipeline");
 const { enqueueNotification } = require("../utils/notifications/service");
 const { requireAdminApproval } = require("../utils/changeRequests");
 const { rateLimit } = require("express-rate-limit");
@@ -27,30 +29,14 @@ const {
 // test isolation, timeouts, retries and deduplication are centralized.
 const transporter = { sendMail: sendEmail };
 
-// ==================== TIME FRAME HELPER FUNCTIONS ====================
+const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/**
- * Parse date string and set appropriate time boundaries
- * @param {string} dateStr - Date in YYYY-MM-DD format
- * @param {boolean} isEndDate - If true, sets to end of day (23:59:59.999)
- * @returns {Date} Parsed date object
- */
-function parseDate(dateStr, isEndDate = false) {
-  if (!dateStr) return null;
-  
-  const date = new Date(dateStr);
-  if (isNaN(date.getTime())) {
-    throw new Error(`Invalid date format: ${dateStr}. Use YYYY-MM-DD format.`);
-  }
-  
-  if (isEndDate) {
-    date.setHours(23, 59, 59, 999);
-  } else {
-    date.setHours(0, 0, 0, 0);
-  }
-  
-  return date;
-}
+/** The author: `requestedBy` is the account; older records only kept a name. */
+const isAuthor = (expense, user) => (expense.requestedBy
+  ? String(expense.requestedBy) === String(user?.id)
+  : [user?.username, user?.id].filter(Boolean).includes(expense.recordedBy));
+
+// ==================== TIME FRAME HELPER FUNCTIONS ====================
 
 /**
  * Build date range filter based on timeframe parameters
@@ -60,99 +46,6 @@ function parseDate(dateStr, isEndDate = false) {
  */
 function buildTimeframeFilter(query) {
   return buildBusinessTimeframeFilter(query);
-  /* legacy implementation retained below for reference during rollout */
-  const { from, to, date, year, month } = query;
-  
-  // Priority 1: Custom date range (from and to)
-  if (from || to) {
-    const startDate = from ? parseDate(from, false) : new Date(0); // Beginning of time
-    const endDate = to ? parseDate(to, true) : new Date(); // Current date/time
-    
-    if (from && to && startDate > endDate) {
-      throw new Error("Start date (from) must be before or equal to end date (to)");
-    }
-    
-    return {
-      createdAt: {
-        $gte: startDate,
-        $lte: endDate
-      }
-    };
-  }
-  
-  // Priority 2: Specific day
-  if (date) {
-    const dayDate = parseDate(date, false);
-    const startDate = new Date(dayDate);
-    const endDate = new Date(dayDate);
-    endDate.setHours(23, 59, 59, 999);
-    
-    return {
-      createdAt: {
-        $gte: startDate,
-        $lte: endDate
-      }
-    };
-  }
-  
-  // Priority 3: Specific month
-  if (year && month) {
-    const yearNum = parseInt(year, 10);
-    const monthNum = parseInt(month, 10) - 1; // JS months are 0-indexed
-    
-    if (isNaN(yearNum) || yearNum < 2000 || yearNum > 2100) {
-      throw new Error(`Invalid year: ${year}. Must be between 2000-2100.`);
-    }
-    
-    if (isNaN(monthNum) || monthNum < 0 || monthNum > 11) {
-      throw new Error(`Invalid month: ${month}. Must be between 01-12.`);
-    }
-    
-    const startDate = new Date(yearNum, monthNum, 1);
-    const endDate = new Date(yearNum, monthNum + 1, 0); // Last day of month
-    endDate.setHours(23, 59, 59, 999);
-    
-    return {
-      createdAt: {
-        $gte: startDate,
-        $lte: endDate
-      }
-    };
-  }
-  
-  // Priority 4: Full year
-  if (year) {
-    const yearNum = parseInt(year, 10);
-    
-    if (isNaN(yearNum) || yearNum < 2000 || yearNum > 2100) {
-      throw new Error(`Invalid year: ${year}. Must be between 2000-2100.`);
-    }
-    
-    const startDate = new Date(yearNum, 0, 1); // Jan 1
-    const endDate = new Date(yearNum, 11, 31); // Dec 31
-    endDate.setHours(23, 59, 59, 999);
-    
-    return {
-      createdAt: {
-        $gte: startDate,
-        $lte: endDate
-      }
-    };
-  }
-  
-  // Priority 5: Default to today
-  const today = new Date();
-  const startDate = new Date(today);
-  startDate.setHours(0, 0, 0, 0);
-  const endDate = new Date(today);
-  endDate.setHours(23, 59, 59, 999);
-  
-  return {
-    createdAt: {
-      $gte: startDate,
-      $lte: endDate
-    }
-  };
 }
 
 /**
@@ -442,7 +335,7 @@ const expenseApproval = {
         return { status: 409, error: "Repayment expenses are immutable; reject a pending request and create a new one" };
       }
       if (expense.status !== "pending") return { status: 403, error: "Only administrators can edit validated or rejected expenses" };
-      if (expense.recordedBy !== req.user?.id) return { status: 403, error: "You can only edit your own pending expenses" };
+      if (!isAuthor(expense, req.user)) return { status: 403, error: "You can only edit your own pending expenses" };
       const method = expensePaymentMethod(paymentMethod, expense.paymentMethod);
       if (!method) return { status: 400, ...UNSUPPORTED_PAYMENT_METHOD };
       const sameAmount = Number(expense.enteredAmount ?? expense.amount) === value;
@@ -472,7 +365,7 @@ const expenseApproval = {
       if (expense.status !== "pending") {
         return { status: 400, error: `Cannot delete ${expense.status} expense via this route. Only pending expenses can be deleted. Use /admin route for admin deletion.` };
       }
-      if (expense.recordedBy !== req.user?.id && !req.user?.canValidate) {
+      if (!isAuthor(expense, req.user) && !req.user?.canValidate) {
         return { status: 403, error: "You can only delete your own pending expenses" };
       }
       return { resourceId: expense._id, reference: expense.expenseId, before: expenseSnapshot(expense), after: null };
@@ -568,17 +461,13 @@ router.get("/", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), 
     
     // 4. Apply recordedBy filter if provided
     if (recordedBy) {
-      filter.recordedBy = { $regex: recordedBy, $options: "i" };
+      filter.recordedBy = { $regex: escapeRegex(recordedBy), $options: "i" };
     }
     
     // 5. Apply search filter if provided
     if (search) {
-      filter.$or = [
-        { reason: { $regex: search, $options: "i" } },
-        { recipientName: { $regex: search, $options: "i" } },
-        { expenseId: { $regex: search, $options: "i" } },
-        { recipientPhone: { $regex: search, $options: "i" } }
-      ];
+      const text = { $regex: escapeRegex(String(search).trim().slice(0, 100)), $options: "i" };
+      filter.$or = [{ reason: text }, { recipientName: text }, { expenseId: text }, { recipientPhone: text }, { recordedBy: text }];
     }
 
     const { page, limit, skip } = parsePagination(req.query);
@@ -592,19 +481,7 @@ router.get("/", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), 
       Expense.countDocuments(filter),
       Expense.aggregate([
         { $match: filter },
-        {
-          $group: {
-            _id: null,
-            totalAmount: { $sum: "$amount" },
-            pendingCount: { $sum: { $cond: [{ $eq: ["$status", "pending"] }, 1, 0] } },
-            pendingAmount: { $sum: { $cond: [{ $eq: ["$status", "pending"] }, "$amount", 0] } },
-            validatedCount: { $sum: { $cond: [{ $eq: ["$status", "validated"] }, 1, 0] } },
-            validatedAmount: { $sum: { $cond: [{ $eq: ["$status", "validated"] }, "$amount", 0] } },
-            rejectedCount: { $sum: { $cond: [{ $eq: ["$status", "rejected"] }, 1, 0] } },
-            rejectedAmount: { $sum: { $cond: [{ $eq: ["$status", "rejected"] }, "$amount", 0] } },
-            averageAmount: { $avg: "$amount" },
-          },
-        },
+        EXPENSE_SUMMARY,
       ]),
     ]);
 
@@ -613,7 +490,6 @@ router.get("/", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), 
     const timeframeFilter = buildTimeframeFilter(req.query);
 
     const totals = summaryResult[0] || {
-      totalAmount: 0,
       pendingCount: 0,
       pendingAmount: 0,
       validatedCount: 0,
@@ -642,20 +518,21 @@ router.get("/", authMiddleware, requirePageAccess("/sortie", "/sortiehistory"), 
       },
       summary: {
         totalRecords: total,
-        totalAmount: totals.totalAmount,
+        // What the cash really spent: a rejected or waiting expense is no expense.
+        totalAmount: round2(totals.validatedAmount),
         pending: {
           count: totals.pendingCount,
-          amount: totals.pendingAmount
+          amount: round2(totals.pendingAmount)
         },
         validated: {
           count: totals.validatedCount,
-          amount: totals.validatedAmount
+          amount: round2(totals.validatedAmount)
         },
         rejected: {
           count: totals.rejectedCount,
-          amount: totals.rejectedAmount
+          amount: round2(totals.rejectedAmount)
         },
-        averageAmount: totals.averageAmount || 0,
+        averageAmount: round2(totals.averageAmount),
         validationRate: calculateValidationRate(totals.validatedCount, total),
       },
       filtersApplied: {
@@ -859,12 +736,7 @@ const payoutScanLimiter = rateLimit({
 // proof: a receipt printed yesterday can be scanned today.
 // Scanned in "Validation paiement". An administrator validates the expense and
 // reopens its receipt: the one who hands the money over is somebody else.
-const notAdmin = (req, res, next) => {
-  if (req.user.role !== "admin") return next();
-  res.locals.accessDenied = { reason: "role" };
-  return res.status(403).json({ message: "Forbidden" });
-};
-router.post("/payout/scan", authMiddleware, requireAction("/payment-approval", "expenses"), notAdmin, payoutScanLimiter, async (req, res) => {
+router.post("/payout/scan", authMiddleware, requireAction("/payment-approval", "expenses"), requireCashDesk, payoutScanLimiter, async (req, res) => {
   try {
     const expense = await receipts.confirmPayout({ user: req.user }, req.body?.token, requestKeyOf(req));
     receiptAudit(res, expense);
@@ -1022,17 +894,19 @@ router.patch("/:id/reject", authMiddleware, requirePageAccess("/sortie", "/sorti
     const rejectionNotes = `Rejected: ${reason}${notes ? ` - ${notes}` : ''}`;
     const updatedNotes = expense.notes ? `${expense.notes}\n${rejectionNotes}` : rejectionNotes;
 
-    const updatedExpense = await Expense.findByIdAndUpdate(
-      req.params.id,
+    // Only while it still waits: an expense validated at this very moment stays validated.
+    const updatedExpense = await Expense.findOneAndUpdate(
+      { _id: req.params.id, status: "pending" },
       {
         status: "rejected",
-        validatedBy: req.user?.id || "Admin",
+        validatedBy: req.approval?.approvedBy || req.user?.username || "Admin",
         validatedAt: new Date(),
         notes: updatedNotes
       },
       { returnDocument: "after", runValidators: true }
     );
-    if (updatedExpense) {
+    if (!updatedExpense) return res.status(409).json({ error: "Cannot reject a validated expense" });
+    {
       void enqueueNotification("expense.rejected", {
         resourceId: updatedExpense._id,
         params: { expenseId: updatedExpense.expenseId, actor: req.user?.username },
@@ -1103,7 +977,7 @@ router.put("/:id", authMiddleware, requireAction("/sortiehistory", "edit"), limi
 
     // Check if the current user is the one who recorded it (for pending expenses)
     if (existingExpense.status === "pending" && 
-        existingExpense.recordedBy !== req.user?.id && 
+        !isAuthor(existingExpense, req.user) && 
         !isAdminUser(req.user)) {
       return res.status(403).json({ 
         error: "You can only edit your own pending expenses" 
@@ -1149,7 +1023,7 @@ router.put("/:id", authMiddleware, requireAction("/sortiehistory", "edit"), limi
 
     // If admin is editing a validated expense, keep it validated but update validator info
     if (existingExpense.status === "validated" && isAdminUser(req.user)) {
-      updateData.validatedBy = `${existingExpense.validatedBy || "Admin"} (Modified by: ${req.user?.id || "Admin"})`;
+      updateData.validatedBy = `${existingExpense.validatedBy || "Admin"} (Modified by: ${req.user?.username || "Admin"})`;
       updateData.validatedAt = new Date();
     }
 
@@ -1256,7 +1130,7 @@ router.delete("/:id", authMiddleware, requireAction("/sortiehistory", "delete"),
 
     // The author may withdraw their own pending cash-out; a validator
     // (manager) may reject someone else's. Both wait for an administrator.
-    if (expense.recordedBy !== req.user?.id && !isAdminUser(req.user) && !req.user?.canValidate) {
+    if (!isAuthor(expense, req.user) && !isAdminUser(req.user) && !req.user?.canValidate) {
       return res.status(403).json({ 
         error: "You can only delete your own pending expenses" 
       });
@@ -1299,90 +1173,31 @@ router.get("/stats/summary", authMiddleware, requirePageAccess("/sortie", "/sort
       });
     }
 
-    const stats = await Expense.aggregate([
-      { $match: timeframeFilter },
-      {
-        $group: {
-          _id: "$status",
-          count: { $sum: 1 },
-          totalAmount: { $sum: "$amount" }
-        }
-      }
-    ]);
-
-    const totalStats = await Expense.aggregate([
-      { $match: timeframeFilter },
-      {
-        $group: {
-          _id: null,
-          totalExpenses: { $sum: 1 },
-          totalAmount: { $sum: "$amount" },
-          avgAmount: { $avg: "$amount" },
-          maxAmount: { $max: "$amount" },
-          minAmount: { $min: "$amount" }
-        }
-      }
-    ]);
-
-    const paymentMethodStats = await Expense.aggregate([
-      { $match: timeframeFilter },
-      {
-        $group: {
-          _id: "$paymentMethod",
-          count: { $sum: 1 },
-          totalAmount: { $sum: "$amount" },
-          avgAmount: { $avg: "$amount" }
-        }
-      }
-    ]);
-
-    // Get daily breakdown for the timeframe
-    const dailyBreakdown = await Expense.aggregate([
-      { $match: timeframeFilter },
-      {
-        $group: {
-          _id: {
-            year: { $year: "$createdAt" },
-            month: { $month: "$createdAt" },
-            day: { $dayOfMonth: "$createdAt" }
+    const counted = { ...timeframeFilter, status: "validated" };
+    const amounts = { count: { $sum: 1 }, totalAmount: { $sum: "$amount" }, avgAmount: { $avg: "$amount" } };
+    const [[facet = {}], dailyBreakdown, topExpenses] = await Promise.all([
+      Expense.aggregate([
+        { $match: timeframeFilter },
+        {
+          $facet: {
+            statuses: [{ $group: { _id: "$status", count: { $sum: 1 }, totalAmount: { $sum: "$amount" } } }],
+            totals: [
+              { $match: { status: "validated" } },
+              { $group: { _id: null, totalExpenses: { $sum: 1 }, totalAmount: { $sum: "$amount" }, avgAmount: { $avg: "$amount" }, maxAmount: { $max: "$amount" }, minAmount: { $min: "$amount" } } },
+            ],
+            paymentMethods: [{ $match: { status: "validated" } }, { $group: { _id: "$paymentMethod", ...amounts } }],
+            recipients: [
+              { $match: { status: "validated" } },
+              { $group: { _id: "$recipientName", ...amounts } },
+              { $sort: { count: -1, totalAmount: -1 } },
+              { $limit: 10 },
+            ],
           },
-          date: { $first: "$createdAt" },
-          count: { $sum: 1 },
-          totalAmount: { $sum: "$amount" }
-        }
-      },
-      { $sort: { "_id.year": 1, "_id.month": 1, "_id.day": 1 } },
-      { $limit: 30 } // Limit to last 30 days
+        },
+      ]),
+      Expense.aggregate(dailyTotals(counted)),
+      Expense.find(counted).sort({ amount: -1 }).limit(10).select("expenseId reason amount status recipientName createdAt").lean(),
     ]);
-
-    // Get top expenses
-    const topExpenses = await Expense.find(timeframeFilter)
-      .sort({ amount: -1 })
-      .limit(10)
-      .select('expenseId reason amount status recipientName createdAt')
-      .lean();
-
-    // Get most frequent recipients
-    const frequentRecipients = await Expense.aggregate([
-      { $match: timeframeFilter },
-      {
-        $group: {
-          _id: "$recipientName",
-          count: { $sum: 1 },
-          totalAmount: { $sum: "$amount" },
-          avgAmount: { $avg: "$amount" }
-        }
-      },
-      { $sort: { count: -1 } },
-      { $limit: 10 }
-    ]);
-
-    // Format the daily breakdown
-    const formattedDailyBreakdown = dailyBreakdown.map(day => ({
-      date: day.date.toISOString().split('T')[0],
-      count: day.count,
-      totalAmount: day.totalAmount
-    }));
 
     res.json({
       timeframe: {
@@ -1390,18 +1205,18 @@ router.get("/stats/summary", authMiddleware, requirePageAccess("/sortie", "/sort
         start: timeframeFilter.createdAt.$gte,
         end: timeframeFilter.createdAt.$lte
       },
-      statusBreakdown: stats,
-      totals: totalStats[0] || { 
+      statusBreakdown: facet.statuses || [],
+      totals: facet.totals?.[0] || { 
         totalExpenses: 0, 
         totalAmount: 0, 
         avgAmount: 0,
         maxAmount: 0,
         minAmount: 0
       },
-      paymentMethods: paymentMethodStats,
-      dailyBreakdown: formattedDailyBreakdown,
+      paymentMethods: facet.paymentMethods || [],
+      dailyBreakdown,
       topExpenses: topExpenses,
-      frequentRecipients: frequentRecipients
+      frequentRecipients: facet.recipients || []
     });
   } catch (error) {
     console.error("Error fetching expense statistics:", error);
@@ -1464,39 +1279,23 @@ router.get("/recipient/:phone", authMiddleware, requirePageAccess("/sortie", "/s
     }
 
     // Add recipient filter
-    timeframeFilter.recipientPhone = { $regex: phone, $options: "i" };
+    timeframeFilter.recipientPhone = { $regex: escapeRegex(phone), $options: "i" };
 
     const expenses = await Expense.find(timeframeFilter)
       .sort({ createdAt: -1 })
       .lean();
 
-    // Calculate totals
-    const totals = expenses.reduce((acc, expense) => {
-      acc.totalAmount += expense.amount;
-      acc.count += 1;
-      
-      if (expense.status === "validated") {
-        acc.validatedAmount += expense.amount;
-        acc.validatedCount += 1;
-      }
-      
-      return acc;
-    }, {
-      totalAmount: 0,
-      count: 0,
-      validatedAmount: 0,
-      validatedCount: 0
-    });
+    const validated = await amountTotals(Expense, { ...timeframeFilter, status: "validated" });
 
     res.json({
       success: true,
       recipientPhone: phone,
       timeframe: getTimeframeDescription(req.query),
       summary: {
-        totalExpenses: totals.count,
-        totalAmount: totals.totalAmount,
-        validatedExpenses: totals.validatedCount,
-        validatedAmount: totals.validatedAmount
+        totalExpenses: expenses.length,
+        totalAmount: validated.totalAmount,
+        validatedExpenses: validated.count,
+        validatedAmount: validated.totalAmount
       },
       expenses: expenses
     });
@@ -1533,7 +1332,7 @@ router.get("/status/:status", authMiddleware, requirePageAccess("/sortie", "/sor
       .sort({ createdAt: -1 })
       .lean();
 
-    const totalAmount = expenses.reduce((sum, expense) => sum + expense.amount, 0);
+    const totals = await amountTotals(Expense, timeframeFilter);
 
     res.json({
       success: true,
@@ -1541,8 +1340,8 @@ router.get("/status/:status", authMiddleware, requirePageAccess("/sortie", "/sor
       timeframe: getTimeframeDescription(req.query),
       summary: {
         count: expenses.length,
-        totalAmount: totalAmount,
-        averageAmount: expenses.length > 0 ? totalAmount / expenses.length : 0
+        totalAmount: totals.totalAmount,
+        averageAmount: totals.averageAmount
       },
       expenses: expenses
     });

@@ -315,10 +315,10 @@ async function confirmExit(user, value, scanKey = null) {
 // ----------------------------------------------------------------- list
 
 /** Administrators read every request; the stock manager, their own. */
-async function listTransfers(user, { status, skip, limit }) {
+async function listTransfers(user, { status, skip, limit, period = {} }) {
   const own = user.role === "admin" ? {} : { requestedBy: user._id };
   const waitingExit = { status: "approved", "exit.status": { $in: ["to_print", "printed"] } };
-  const filter = { ...own, ...(status === "to_control" ? waitingExit : status ? { status } : {}) };
+  const filter = { ...own, ...period, ...(status === "to_control" ? waitingExit : status ? { status } : {}) };
   const [data, total, pendingCount, toControlCount] = await Promise.all([
     StockTransfer.find(filter).sort({ requestedAt: -1, _id: -1 }).skip(skip).limit(limit).lean(),
     StockTransfer.countDocuments(filter),

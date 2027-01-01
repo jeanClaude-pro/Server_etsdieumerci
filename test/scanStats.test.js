@@ -39,7 +39,7 @@ test("post-rollout payment and exit remain independent persisted states", () => 
 test("scan statistics use one aggregate pipeline and exclude voided/corrected sales", () => {
   const pipeline = buildScanStatsPipeline({ createdAt: { $gte: new Date(0), $lte: new Date() } });
   assert.equal(pipeline.length, 3);
-  assert.deepEqual(pipeline[0].$match.status, { $in: ["completed", "pending"] });
+  assert.equal(pipeline[0].$match.status, "completed");
   assert.equal(pipeline[0].$match.type, "sale");
   assert.ok(pipeline[1].$group.paymentApproved.$sum.$cond);
   assert.ok(pipeline[1].$group.exitControlled.$sum.$cond);

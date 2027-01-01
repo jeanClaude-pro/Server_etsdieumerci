@@ -2,12 +2,14 @@ const express = require("express");
 const mongoose = require("mongoose");
 const router = express.Router();
 const Product = require("../models/Product");
+const Sale = require("../models/Sale");
 const StockMovement = require("../models/StockMovement");
 const authMiddleware = require("../middleware/auth");
 const once = require("../middleware/once");
 const { canDo, requireAction, requirePageAccess } = require("../utils/accessPolicy");
 const { productFor } = require("../utils/stockPrivacy");
 const isAdmin = require("../middleware/isAdmin");
+const { VALID_SALE_MATCH } = require("../utils/profitPipeline");
 const { SELLABLE_PRODUCT_FILTER } = require("../utils/productAvailability");
 const {
   buildTimeframeFilter,
@@ -113,6 +115,36 @@ router.get("/", authMiddleware, requirePageAccess("/", "/sales", "/products"), a
     res.json(products.map((product) => productFor(req.user, product)));
   } catch (error) {
     console.error("Error fetching products:", error);
+    res.status(500).json({ error: "Failed to fetch products" });
+  }
+});
+
+// GET /api/products/movements?from=&to= — per article, what came in and went out
+// during a period. "sold" is read from the completed sales of the period, as
+// they now stand: the same sales as in the history and the reports.
+router.get("/movements", authMiddleware, isAdmin, async (req, res) => {
+  let occurredAt;
+  try {
+    occurredAt = buildTimeframeFilter(req.query).createdAt;
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
+  try {
+    const sumOf = (types, sign = 1) => ({ $sum: { $cond: [{ $in: ["$type", types] }, { $multiply: ["$quantity", sign] }, 0] } });
+    const [rows, soldRows] = await Promise.all([StockMovement.aggregate([
+      // The baseline starts the count of an older article: nothing came in.
+      { $match: { occurredAt, type: { $ne: "baseline" } } },
+      { $group: { _id: "$product", received: sumOf(["initial", "restock"]), transferred: sumOf(["transfer_out"], -1), corrected: sumOf(["adjustment", "product_delete"]) } },
+    ]), Sale.aggregate([
+      { $match: { ...VALID_SALE_MATCH, createdAt: occurredAt } },
+      { $unwind: "$items" },
+      { $group: { _id: "$items.productId", sold: { $sum: "$items.quantity" } } },
+    ])]);
+    const byProduct = new Map(rows.map((row) => [String(row._id), { ...row, sold: 0 }]));
+    for (const { _id, sold } of soldRows) byProduct.set(String(_id), { received: 0, transferred: 0, corrected: 0, ...byProduct.get(String(_id)), _id, sold });
+    res.json({ success: true, data: [...byProduct.values()].map(({ _id, ...row }) => ({ product: _id, ...Object.fromEntries(Object.entries(row).map(([key, value]) => [key, roundQuantity(value)])) })) });
+  } catch (error) {
+    console.error("Error fetching stock movements:", error?.message || error);
     res.status(500).json({ error: "Failed to fetch products" });
   }
 });

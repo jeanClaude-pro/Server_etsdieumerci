@@ -29,6 +29,9 @@ const { enqueueNotification } = require("../utils/notifications/service");
 const { requireAdminApproval } = require("../utils/changeRequests");
 const { requestKeyOf } = require("../utils/requestKey");
 const { UNSUPPORTED_PAYMENT_METHOD, salePaymentMethod } = require("../utils/paymentMethods");
+const { SALE_SUMMARY } = require("../utils/recordTotals");
+const { VALID_SALE_MATCH, round2 } = require("../utils/profitPipeline");
+const { recalculateCustomerStats } = require("../utils/customerStats");
 const { buildScanStatsPipeline, RECEIPT_SCANNER_CUTOFF } = require("../utils/scanStats");
 const {
   createReceiptToken,
@@ -66,6 +69,8 @@ function receiptPayloadGuard(req, res, next) {
 // The code of a receipt goes to whoever sells (printed after the sale) or may
 // reprint from the history: a session alone is not enough.
 const requireReprint = requireAction("/sales", "print");
+/** Cancelled one way or another: never edited, scanned, or returned to stock again. */
+const CLOSED_SALE = ["voided", "corrected", "refunded"];
 function requireReceiptReprintPermission(req, res, next) {
   // Given alone by an earlier version, without any sales screen.
   if (!req.user.access && req.user.actionPermissions?.includes("reprint_receipts")) return next();
@@ -80,7 +85,7 @@ function notifyInvalidReceipt(sale, stage, reason, user) {
   void enqueueNotification("verification.invalid_receipt", {
     resourceId: sale._id,
     occurrence: `${stage}-${reason}`,
-    params: { saleNumber: sale.saleNumber || sale.saleId, stage, reason, actor: user?.username },
+    params: { saleNumber: sale.saleId || sale.saleNumber, stage, reason, actor: user?.username },
     actor: user?._id,
   });
 }
@@ -265,55 +270,10 @@ async function findOrCreateCustomerId(customerData, session = null) {
   return customer._id;
 }
 
-// Helper function to recalculate customer statistics (FIXED)
-async function recalculateCustomerStats(customerId, session = null) {
-  try {
-    // FIX: Only include completed sales (exclude voided and corrected)
-    const sales = await Sale.find({
-      customerId,
-      type: "sale",
-      status: { $in: ["completed", "pending", null] }
-    })
-    .sort({ createdAt: 1 })
-    .select('total status type createdAt') // Only select needed fields
-    .session(session)
-    .lean();
-    
-    // Additional safety filter
-    const validSales = sales.filter(sale => 
-      sale.status !== "voided" && sale.status !== "corrected" && sale.type !== "expense"
-    );
-    
-    if (validSales.length === 0) {
-      await Customer.findByIdAndUpdate(customerId, {
-        totalPurchases: 0,
-        totalSpent: 0,
-        firstPurchaseDate: null,
-        lastPurchaseDate: null,
-      }, { session });
-      return;
-    }
-    
-    const totalPurchases = validSales.length;
-    const totalSpent = validSales.reduce((sum, sale) => sum + sale.total, 0);
-    const firstPurchaseDate = validSales[0].createdAt;
-    const lastPurchaseDate = validSales[validSales.length - 1].createdAt;
-
-    await Customer.findByIdAndUpdate(customerId, {
-      totalPurchases,
-      totalSpent,
-      firstPurchaseDate,
-      lastPurchaseDate,
-    }, { session });
-  } catch (error) {
-    console.error("Error recalculating customer stats:", error);
-    throw error;
-  }
-}
-
 // Short reference shown in notifications (never amounts or customer data).
 function saleReference(sale) {
-  return sale?.saleNumber || sale?.saleId || null;
+  // The number written on the receipt and in the history.
+  return sale?.saleId || sale?.saleNumber || null;
 }
 
 class HttpError extends Error {
@@ -390,29 +350,6 @@ function sendMutationError(res, error, fallbackMessage) {
 // ==================== TIME FRAME HELPER FUNCTIONS ====================
 
 /**
- * Parse date string and set appropriate time boundaries
- * @param {string} dateStr - Date in YYYY-MM-DD format
- * @param {boolean} isEndDate - If true, sets to end of day (23:59:59.999)
- * @returns {Date} Parsed date object
- */
-function parseDate(dateStr, isEndDate = false) {
-  if (!dateStr) return null;
-  
-  const date = new Date(dateStr);
-  if (isNaN(date.getTime())) {
-    throw new Error(`Invalid date format: ${dateStr}. Use YYYY-MM-DD format.`);
-  }
-  
-  if (isEndDate) {
-    date.setHours(23, 59, 59, 999);
-  } else {
-    date.setHours(0, 0, 0, 0);
-  }
-  
-  return date;
-}
-
-/**
  * Build date range filter based on timeframe parameters
  * Follows priority: custom range > specific day > month > year > today
  * @param {Object} query - Request query parameters
@@ -420,99 +357,6 @@ function parseDate(dateStr, isEndDate = false) {
  */
 function buildTimeframeFilter(query) {
   return buildBusinessTimeframeFilter(query);
-  /* legacy implementation retained below for reference during rollout */
-  const { from, to, date, year, month } = query;
-  
-  // Priority 1: Custom date range (from and to)
-  if (from || to) {
-    const startDate = from ? parseDate(from, false) : new Date(0); // Beginning of time
-    const endDate = to ? parseDate(to, true) : new Date(); // Current date/time
-    
-    if (from && to && startDate > endDate) {
-      throw new Error("Start date (from) must be before or equal to end date (to)");
-    }
-    
-    return {
-      createdAt: {
-        $gte: startDate,
-        $lte: endDate
-      }
-    };
-  }
-  
-  // Priority 2: Specific day
-  if (date) {
-    const dayDate = parseDate(date, false);
-    const startDate = new Date(dayDate);
-    const endDate = new Date(dayDate);
-    endDate.setHours(23, 59, 59, 999);
-    
-    return {
-      createdAt: {
-        $gte: startDate,
-        $lte: endDate
-      }
-    };
-  }
-  
-  // Priority 3: Specific month
-  if (year && month) {
-    const yearNum = parseInt(year, 10);
-    const monthNum = parseInt(month, 10) - 1; // JS months are 0-indexed
-    
-    if (isNaN(yearNum) || yearNum < 2000 || yearNum > 2100) {
-      throw new Error(`Invalid year: ${year}. Must be between 2000-2100.`);
-    }
-    
-    if (isNaN(monthNum) || monthNum < 0 || monthNum > 11) {
-      throw new Error(`Invalid month: ${month}. Must be between 01-12.`);
-    }
-    
-    const startDate = new Date(yearNum, monthNum, 1);
-    const endDate = new Date(yearNum, monthNum + 1, 0); // Last day of month
-    endDate.setHours(23, 59, 59, 999);
-    
-    return {
-      createdAt: {
-        $gte: startDate,
-        $lte: endDate
-      }
-    };
-  }
-  
-  // Priority 4: Full year
-  if (year) {
-    const yearNum = parseInt(year, 10);
-    
-    if (isNaN(yearNum) || yearNum < 2000 || yearNum > 2100) {
-      throw new Error(`Invalid year: ${year}. Must be between 2000-2100.`);
-    }
-    
-    const startDate = new Date(yearNum, 0, 1); // Jan 1
-    const endDate = new Date(yearNum, 11, 31); // Dec 31
-    endDate.setHours(23, 59, 59, 999);
-    
-    return {
-      createdAt: {
-        $gte: startDate,
-        $lte: endDate
-      }
-    };
-  }
-  
-  // Priority 5: Default to today
-  const today = new Date();
-  const startDate = new Date(today);
-  startDate.setHours(0, 0, 0, 0);
-  const endDate = new Date(today);
-  endDate.setHours(23, 59, 59, 999);
-  
-  return {
-    createdAt: {
-      $gte: startDate,
-      $lte: endDate
-    }
-  };
 }
 
 /**
@@ -599,6 +443,9 @@ router.get("/", authMiddleware, requirePageAccess("/sales"), limitHistoryToToday
       filter.status = { $in: ["completed", "pending", "voided", "corrected", "refunded", "expense"] };
     }
     
+    // Those modified since their recording, on every page.
+    if (req.query.edited === "1") filter["editHistory.0"] = { $exists: true };
+
     // 4. Apply type filter if provided, otherwise use default
     if (type) {
       filter.type = type;
@@ -625,7 +472,8 @@ router.get("/", authMiddleware, requirePageAccess("/sales"), limitHistoryToToday
       if (!controlFilters[controlStatus]) {
         return res.status(400).json({ error: "Invalid receipt control filter" });
       }
-      Object.assign(filter, controlFilters[controlStatus]);
+      // Beside the search, which has its own $or.
+      filter.$and = [controlFilters[controlStatus]];
     }
     
     const { page, limit, skip } = parsePagination(req.query);
@@ -684,44 +532,7 @@ router.get("/", authMiddleware, requirePageAccess("/sales"), limitHistoryToToday
             },
           ],
           metadata: [{ $count: "totalRecords" }],
-          summary: [{
-            $group: {
-              _id: null,
-              // Revenue/count only ever reflect completed sales — voided,
-              // corrected, refunded, and pending rows must not inflate totals
-              // even though the history list (unfiltered) still shows them.
-              totalRevenue: {
-                $sum: {
-                  $cond: [
-                    { $and: [{ $ne: ["$type", "expense"] }, { $eq: ["$status", "completed"] }] },
-                    "$total",
-                    0,
-                  ],
-                },
-              },
-              totalExpenses: {
-                $sum: { $cond: [{ $eq: ["$type", "expense"] }, "$total", 0] },
-              },
-              saleCount: {
-                $sum: {
-                  $cond: [
-                    { $and: [{ $ne: ["$type", "expense"] }, { $eq: ["$status", "completed"] }] },
-                    1,
-                    0,
-                  ],
-                },
-              },
-              expenseCount: {
-                $sum: { $cond: [{ $eq: ["$type", "expense"] }, 1, 0] },
-              },
-              completedCount: {
-                $sum: { $cond: [{ $eq: ["$status", "completed"] }, 1, 0] },
-              },
-              pendingCount: {
-                $sum: { $cond: [{ $eq: ["$status", "pending"] }, 1, 0] },
-              },
-            },
-          }],
+          summary: [SALE_SUMMARY],
         },
       },
     ]);
@@ -761,14 +572,15 @@ router.get("/", authMiddleware, requirePageAccess("/sales"), limitHistoryToToday
       },
       summary: {
         totalRecords: total,
-        revenue: totals.totalRevenue,
-        expenses: totals.totalExpenses,
+        revenue: round2(totals.totalRevenue),
+        expenses: round2(totals.totalExpenses),
         // Never to the person who counts the cash: the count must stay honest.
-        ...(req.user.role !== "admin" && canAccessPage(req.user, "/reports/cash-closing") ? {} : { net: totals.totalRevenue - totals.totalExpenses }),
+        ...(req.user.role !== "admin" && canAccessPage(req.user, "/reports/cash-closing") ? {} : { net: round2(totals.totalRevenue - totals.totalExpenses) }),
         salesCount: totals.saleCount,
         expensesCount: totals.expenseCount,
         completedCount: totals.completedCount,
         pendingCount: totals.pendingCount,
+        cancelledCount: totals.cancelledCount || 0,
       },
       filtersApplied: {
         customerPhone: customerPhone || 'none',
@@ -867,10 +679,7 @@ router.get("/stats/daily", authMiddleware, requirePageAccess("/sales"), limitHis
       {
         $match: {
           createdAt: { $gte: startOfDay, $lte: endOfDay },
-          // ✅ FIXED: INCLUDE PENDING RESERVATIONS (money already received)
-          status: { $in: ["completed", "pending"] },
-          // ✅ FIXED: INCLUDE BOTH SALES AND RESERVATIONS
-          type: { $in: ["sale", "reservation"] }
+          ...VALID_SALE_MATCH,
         },
       },
       {
@@ -878,7 +687,7 @@ router.get("/stats/daily", authMiddleware, requirePageAccess("/sales"), limitHis
           _id: null,
           totalSales: { $sum: 1 },
           totalRevenue: { $sum: "$total" },
-          totalItems: { $sum: { $size: "$items" } },
+          totalItems: { $sum: { $sum: "$items.quantity" } },
         },
       },
     ]);
@@ -886,8 +695,7 @@ router.get("/stats/daily", authMiddleware, requirePageAccess("/sales"), limitHis
     // Use timeframe-based query (no limit) for consistency
     const sales = await Sale.find({
       createdAt: { $gte: startOfDay, $lte: endOfDay },
-      status: { $in: ["completed", "pending"] },
-      type: { $in: ["sale", "reservation"] }
+      ...VALID_SALE_MATCH,
     })
     .sort({ createdAt: -1 })
     .select('-__v')
@@ -1044,7 +852,8 @@ router.post("/", authMiddleware, requireAction("/", "sell"), async (req, res) =>
       .substr(2, 5)
       .toUpperCase()}`;
 
-    const saleNumber = `SN-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    // Two sales of the same millisecond never draw the same number.
+    const saleNumber = `SN-${Date.now()}-${crypto.randomInt(1_000_000_000)}`;
 
     // Walk-in: optional display name only — no phone and no Customer record.
     const customerData = walkIn
@@ -1186,10 +995,10 @@ router.get("/expenses/all", authMiddleware, requirePageAccess("/sales"), limitHi
       Sale.countDocuments(filter),
       Sale.aggregate([
         { $match: filter },
-        { $group: { _id: null, totalAmount: { $sum: "$total" } } },
+        SALE_SUMMARY,
       ]),
     ]);
-    const totalAmount = summaryResult[0]?.totalAmount || 0;
+    const totalAmount = round2(summaryResult[0]?.totalExpenses);
 
     res.json({
       success: true,
@@ -1360,8 +1169,7 @@ router.post(
       const approvedAt = new Date();
       const approved = await Sale.findOneAndUpdate(
         {
-          type: "sale",
-          status: { $nin: ["voided", "corrected"] },
+          ...VALID_SALE_MATCH,
           "receiptVerification.tokenHash": tokenHash,
           "receiptVerification.version": { $gte: 1 },
           "receiptVerification.paymentStatus": "pending",
@@ -1404,7 +1212,7 @@ router.post(
         notifyInvalidReceipt(existing, "payment", "obsolete", req.user);
         return res.status(410).json({ code: "OBSOLETE", message: "REÇU OBSOLÈTE / INVALIDE" });
       }
-      if (["voided", "corrected"].includes(existing.status) || existing.receiptVerification?.invalidatedAt) {
+      if (existing.status !== VALID_SALE_MATCH.status || existing.receiptVerification?.invalidatedAt) {
         notifyInvalidReceipt(existing, "payment", "cancelled", req.user);
         return res.status(410).json({ code: "CANCELLED", message: "REÇU ANNULÉ" });
       }
@@ -1441,8 +1249,7 @@ router.post(
       const tokenHash = hashReceiptToken(token);
       const verifiedAt = new Date();
       const letOut = () => Sale.findOneAndUpdate({
-        type: "sale",
-        status: { $nin: ["voided", "corrected"] },
+        ...VALID_SALE_MATCH,
         "receiptVerification.tokenHash": tokenHash,
         "receiptVerification.version": { $gte: 1 },
         "receiptVerification.paymentStatus": "approved",
@@ -1485,7 +1292,7 @@ router.post(
         notifyInvalidReceipt(sale, "exit", "obsolete", req.user);
         return res.status(410).json({ code: "OBSOLETE", message: "REÇU OBSOLÈTE / INVALIDE" });
       }
-      if (["voided", "corrected"].includes(sale.status) || sale.receiptVerification?.invalidatedAt) {
+      if (sale.status !== VALID_SALE_MATCH.status || sale.receiptVerification?.invalidatedAt) {
         notifyInvalidReceipt(sale, "exit", "cancelled", req.user);
         return res.status(410).json({ code: "CANCELLED", message: "REÇU ANNULÉ" });
       }
@@ -1529,7 +1336,7 @@ router.get(
     if (!sale || sale.type !== "sale") {
       return res.status(404).json({ message: "Receipt not found" });
     }
-    if (["voided", "corrected"].includes(sale.status) || sale.receiptVerification?.invalidatedAt) {
+    if (sale.status !== VALID_SALE_MATCH.status || sale.receiptVerification?.invalidatedAt) {
       return res.status(410).json({ message: "Receipt is no longer valid" });
     }
     if (sale.saleEditApproval?.status === "pending") {
@@ -1597,7 +1404,7 @@ router.post(
           rejected.push({ saleId, reason: "not_a_sale" });
           continue;
         }
-        if (!["completed", "pending"].includes(sale.status)) {
+        if (sale.status !== VALID_SALE_MATCH.status) {
           rejected.push({ saleId, reason: "ineligible_status" });
           continue;
         }
@@ -1626,8 +1433,7 @@ router.post(
 
         const filter = {
           _id: sale._id,
-          type: "sale",
-          status: { $in: ["completed", "pending"] },
+          ...VALID_SALE_MATCH,
           "receiptVerification.invalidatedAt": null,
           "saleEditApproval.status": { $ne: "pending" },
         };
@@ -1762,7 +1568,7 @@ router.post(
           .session(session)
           .lean();
         if (!current) throw new HttpError(409, "Cette demande n'est plus en attente");
-        if (current.type !== "sale" || ["voided", "corrected"].includes(current.status)) {
+        if (current.type !== "sale" || CLOSED_SALE.includes(current.status)) {
           throw new HttpError(409, "Cette vente ne peut plus être modifiée");
         }
 
@@ -1933,7 +1739,6 @@ const expenseSaleApproval = {
   resourceType: "sale",
   pages: ["/sales"],
   async applies(req) {
-    if (req.body?.type === "expense") return true;
     const sale = await Sale.findById(req.params.id).select("type").lean();
     return sale?.type === "expense";
   },
@@ -1946,11 +1751,11 @@ const expenseSaleApproval = {
     if (!Number.isFinite(value) || value <= 0) return { status: 400, error: "Amount must be a positive number" };
     const sale = await Sale.findById(req.params.id).lean();
     if (!sale) return { status: 404, error: "Sale not found" };
-    if (sale.status === "voided" || sale.status === "corrected") return { status: 400, error: "Cannot edit a voided or corrected sale" };
+    if (CLOSED_SALE.includes(sale.status)) return { status: 400, error: "Cannot edit a voided or corrected sale" };
     if (sale.saleEditApproval?.status === "pending") return { status: 409, error: "Une modification est déjà en attente d'approbation" };
     return {
       resourceId: sale._id,
-      reference: sale.saleNumber || sale.saleId || "",
+      reference: sale.saleId || sale.saleNumber || "",
       before: { type: sale.type, reason: sale.reason || "", recipientName: sale.recipientName || "", recipientPhone: sale.recipientPhone || "", amount: sale.total },
       after: { type: "expense", reason: String(reason).slice(0, 300), recipientName: String(recipientName).slice(0, 120), recipientPhone: String(recipientPhone).slice(0, 40), amount: value },
       reason,
@@ -2009,7 +1814,7 @@ router.put("/:id", authMiddleware, requireAction("/sales", "edit"), limitRecordT
     }
 
     // Prevent editing voided or corrected sales
-    if (originalSale.status === "voided" || originalSale.status === "corrected") {
+    if (CLOSED_SALE.includes(originalSale.status)) {
       return res.status(400).json({ 
         error: "Cannot edit a voided or corrected sale" 
       });
@@ -2023,7 +1828,7 @@ router.put("/:id", authMiddleware, requireAction("/sales", "edit"), limitRecordT
     if (!normalizedPM) return res.status(400).json(UNSUPPORTED_PAYMENT_METHOD);
 
     // 🔹 HANDLE EXPENSE EDITING
-    if (originalSale.type === "expense" || type === "expense") {
+    if (originalSale.type === "expense") {
       if (!reason || !recipientName || !recipientPhone || !amount) {
         return res.status(400).json({ 
           error: "Expense requires reason, recipientName, recipientPhone, and amount" 
@@ -2087,7 +1892,8 @@ router.put("/:id", authMiddleware, requireAction("/sales", "edit"), limitRecordT
     // Walk-in status: use the value sent by the client, falling back to the
     // sale's existing flag when the client doesn't include it in the payload.
     const walkIn = typeof isWalkIn === "boolean" ? isWalkIn : Boolean(originalSale.isWalkIn);
-    const effectiveType = type || originalSale.type;
+    // An edit changes what was sold, never turns the record into something else.
+    const effectiveType = originalSale.type;
     let transactionExchangeRate;
     try {
       transactionExchangeRate = normalizeExchangeRate(
@@ -2120,12 +1926,15 @@ router.put("/:id", authMiddleware, requireAction("/sales", "edit"), limitRecordT
     let newCustomerId = walkIn ? null : originalSale.customerId || null;
 
     // Validate and process items
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: "Sale must contain at least one item" });
+    }
     let subtotal = 0;
     const enrichedItems = [];
     
     for (const item of items) {
       const { productId, quantity, price, name } = item || {};
-      if (!productId || !quantity || quantity <= 0 || !price || price < 0) {
+      if (!productId || !(Number(quantity) > 0) || !(Number(price) > 0)) {
         return res.status(400).json({
           error: "Each item requires productId, quantity>0, and price>=0",
         });
@@ -2207,8 +2016,10 @@ router.put("/:id", authMiddleware, requireAction("/sales", "edit"), limitRecordT
       const queuedSale = await Sale.findOneAndUpdate(
         {
           _id: id,
-          status: { $nin: ["voided", "corrected"] },
+          status: { $nin: CLOSED_SALE },
           "saleEditApproval.status": { $ne: "pending" },
+          // What the administrator will compare is still what is recorded.
+          editedAt: originalSale.editedAt ?? null,
         },
         { $set: { saleEditApproval: approval } },
         { returnDocument: "after", runValidators: true }
@@ -2237,8 +2048,13 @@ router.put("/:id", authMiddleware, requireAction("/sales", "edit"), limitRecordT
         .session(session)
         .lean();
       if (!currentSale) throw new HttpError(404, "Sale not found");
-      if (["voided", "corrected"].includes(currentSale.status)) {
+      if (CLOSED_SALE.includes(currentSale.status)) {
         throw new HttpError(409, "Cannot edit a voided or corrected sale");
+      }
+      // Proposed since the page was read: the administrator decides on it first,
+      // or accepting it later would erase this edit.
+      if (currentSale.saleEditApproval?.status === "pending") {
+        throw new HttpError(409, "Une modification est déjà en attente d'approbation");
       }
 
       const nextReceiptSnapshot = {
@@ -2481,7 +2297,8 @@ router.patch("/:id/void", authMiddleware, requirePageAccess("/sales"), limitReco
       throw new HttpError(404, "Sale not found");
     }
 
-    if (sale.status === "voided") {
+    // Its articles are back in stock already: they would be returned twice.
+    if (CLOSED_SALE.includes(sale.status)) {
       throw new HttpError(409, "Sale is already voided");
     }
     if (sale.saleEditApproval?.status === "pending") {
@@ -2578,10 +2395,10 @@ router.delete("/:id", authMiddleware, requirePageAccess("/sales"), limitRecordTo
     const customerId = sale.customerId;
     
     // ✅ FIXED: RETURN STOCK TO INVENTORY WHEN DELETING RESERVATIONS OR SALES
-    // Only return stock if the sale wasn't already voided (to avoid double return)
+    // Only return stock if the sale wasn't already cancelled (to avoid double return)
     if ((sale.type === "reservation" || sale.type === "sale") && 
         sale.items && sale.items.length > 0 && 
-        sale.status !== "voided") {
+        !CLOSED_SALE.includes(sale.status)) {
       
       console.log(`🔄 Returning stock for deleted ${sale.type}:`, {
         saleId: sale._id,
@@ -2628,7 +2445,7 @@ router.delete("/:id", authMiddleware, requirePageAccess("/sales"), limitRecordTo
       }, { session });
     }
     return (sale.type === "reservation" || sale.type === "sale") &&
-      sale.status !== "voided" && sale.items && sale.items.length > 0;
+      !CLOSED_SALE.includes(sale.status) && sale.items && sale.items.length > 0;
     });
 
     res.json({ 

@@ -7,6 +7,7 @@ const { Aggregator } = require("mingo");
 const User = require("../models/User");
 const Product = require("../models/Product");
 const Sale = require("../models/Sale");
+const CashClosing = require("../models/CashClosing");
 const Entry = require("../models/Entry");
 const Expense = require("../models/Expense");
 const Loan = require("../models/Loan");
@@ -125,6 +126,8 @@ test("audit catalogue names actions and the journal masks secrets", () => {
 });
 
 async function startApp(t) {
+  const nothing = { sort: () => nothing, select: () => nothing, lean: async () => null };
+  for (const Model of [Entry, CashClosing]) t.mock.method(Model, "findOne", () => nothing);
   const previousSecret = process.env.JWT_SECRET;
   process.env.JWT_SECRET = "profit-audit-test-secret-0123456789abcdef";
   t.after(() => {

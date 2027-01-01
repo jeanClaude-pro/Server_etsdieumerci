@@ -1,17 +1,15 @@
+const { VALID_SALE_MATCH } = require("./profitPipeline");
 const { businessDateStart } = require("./queryHelpers");
 
 const RECEIPT_SCANNER_ROLLOUT_DATE = "2026-09-04";
 const RECEIPT_SCANNER_CUTOFF = businessDateStart(RECEIPT_SCANNER_ROLLOUT_DATE);
-
-const VALID_SCAN_STATUSES = ["completed", "pending"];
 
 function buildScanStatsPipeline(match = {}) {
   return [
     {
       $match: {
         ...match,
-        type: "sale",
-        status: { $in: VALID_SCAN_STATUSES },
+        ...VALID_SALE_MATCH,
       },
     },
     {

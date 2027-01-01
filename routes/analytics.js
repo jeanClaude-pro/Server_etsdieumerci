@@ -11,6 +11,7 @@ const {
   BUSINESS_TIMEZONE,
   businessDateStart,
   buildTimeframeFilter,
+  businessDateOf,
 } = require("../utils/queryHelpers");
 const {
   calculateNetCash,
@@ -18,6 +19,7 @@ const {
 } = require("../utils/financialCalculations");
 const { EXTERNAL_ENTRY_MATCH, openingMatch } = require("../utils/entryClassification");
 const { aggregatePeriod } = require("../utils/periodReport");
+const { openingState } = require("../utils/openingState");
 const { computeCashFigures, periodPosition } = require("../utils/cashFlow");
 const {
   VALID_SALE_MATCH,
@@ -94,7 +96,7 @@ router.get("/summary", async (req, res) => {
     };
     if (chart.unit === "week") dateTrunc.startOfWeek = "monday";
 
-    const [current, previous, chartRows, debt] = await Promise.all([
+    const [current, previous, chartRows, debt, opening] = await Promise.all([
       aggregatePeriod(currentRange),
       aggregatePeriod(priorRange),
       Sale.aggregate([
@@ -116,6 +118,7 @@ router.get("/summary", async (req, res) => {
         { $sort: { _id: 1 } },
       ]).allowDiskUse(true),
       req.user?.role === "admin" ? aggregateDebt(currentRange) : Promise.resolve(null),
+      openingState(businessDateOf(currentRange.$gte)),
     ]);
 
     const chartData = chartRows.map((row) => ({
@@ -139,6 +142,8 @@ router.get("/summary", async (req, res) => {
       data: {
         ...current,
         netRevenue: current.netCash,
+        // What the first day starts with, and why it may be zero.
+        opening,
         chartData,
         recentTrends: {
           salesGrowth: percentChange(current.totalSales, previous.totalSales),
@@ -175,7 +180,10 @@ router.get("/summary", async (req, res) => {
 router.get("/cash-position", async (req, res) => {
   try {
     const range = buildTimeframeFilter(req.query).createdAt;
-    const data = await periodPosition(range, await computeCashFigures(range));
+    const [figures, opening] = await Promise.all([computeCashFigures(range), openingState(businessDateOf(range.$gte))]);
+    const data = { ...await periodPosition(range, figures), opening };
+    // Not carried on purpose: the zero is known, not missing.
+    data.openingKnown ||= opening.decided;
     res.set("Cache-Control", "no-store");
     res.json({ success: true, currency: "USD", data });
   } catch (error) {

@@ -6,6 +6,9 @@ const authMiddleware = require("../middleware/auth");
 const { validateObjectIdParam } = require("../middleware/security");
 
 const { requireAdmin, requirePageAccess } = require("../utils/accessPolicy");
+const { purchasesPipeline, recalculateCustomerStats } = require("../utils/customerStats");
+const { round2 } = require("../utils/profitPipeline");
+const { buildTimeframeFilter, paginationMetadata, parsePagination } = require("../utils/queryHelpers");
 
 router.use(authMiddleware);
 // The sale screen may look a customer up by phone; everything else is the
@@ -15,37 +18,54 @@ const customersPage = requirePageAccess("/customers");
 router.use((req, res, next) => (req.method === "GET" && req.path.startsWith("/phone/") ? salesLookup : customersPage)(req, res, next));
 router.param("id", validateObjectIdParam("customer ID"));
 
-// GET /api/customers - Get all customers with optional filtering
+// GET /api/customers?search=&page=&limit= — every customer with the purchases of a
+// lifetime; with a period (from/to, date, year, month), the customers who bought
+// during it and what they bought then. Totals cover every page, computed by MongoDB.
+const PERIOD_KEYS = ["from", "to", "date", "year", "month"];
+const TOTALS = { $group: { _id: null, customers: { $sum: 1 }, active: { $sum: { $cond: [{ $gt: ["$totalPurchases", 0] }, 1, 0] } }, purchases: { $sum: "$totalPurchases" }, spent: { $sum: "$totalSpent" } } };
 router.get("/", async (req, res) => {
   try {
-    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
-    const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 50));
+    const { page, limit, skip } = parsePagination(req.query);
     const search = typeof req.query.search === "string" ? req.query.search.trim().slice(0, 100) : "";
-    
-    // Build filter object
-    const filter = {};
-    
-    if (search) {
-      const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      filter.$or = [
-        { name: { $regex: escaped, $options: "i" } },
-        { phone: { $regex: escaped, $options: "i" } },
-        { email: { $regex: escaped, $options: "i" } }
-      ];
+    let range = null;
+    if (PERIOD_KEYS.some((key) => req.query[key])) {
+      try {
+        range = buildTimeframeFilter(req.query).createdAt;
+      } catch (error) {
+        return res.status(400).json({ error: error.message });
+      }
     }
-    
-    const customers = await Customer.find(filter)
-      .sort({ totalSpent: -1, lastPurchaseDate: -1 })
-      .limit(limit * 1)
-      .skip((page - 1) * limit);
-    
-    const total = await Customer.countDocuments(filter);
-    
+
+    const filter = {};
+    if (search) {
+      const text = { $regex: search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i" };
+      filter.$or = [{ name: text }, { phone: text }, { email: text }];
+    }
+    const found = [
+      { $match: filter },
+      { $facet: {
+        rows: [{ $sort: { totalSpent: -1, lastPurchaseDate: -1, _id: 1 } }, { $skip: skip }, { $limit: limit }, { $project: { __v: 0 } }],
+        totals: [TOTALS],
+      } },
+    ];
+    const [facet = {}] = await (range
+      ? Sale.aggregate([
+        ...purchasesPipeline({ createdAt: range, customerId: { $ne: null } }),
+        { $lookup: { from: Customer.collection.name, localField: "_id", foreignField: "_id", as: "customer" } },
+        { $unwind: "$customer" },
+        // The purchases of the period replace those of a lifetime.
+        { $replaceRoot: { newRoot: { $mergeObjects: ["$customer", { totalPurchases: "$totalPurchases", totalSpent: "$totalSpent", firstPurchaseDate: "$firstPurchaseDate", lastPurchaseDate: "$lastPurchaseDate" }] } } },
+        ...found,
+      ]).allowDiskUse(true)
+      : Customer.aggregate(found).allowDiskUse(true));
+    const totals = facet.totals?.[0] || { customers: 0, active: 0, purchases: 0, spent: 0 };
     res.json({
-      customers,
-      totalPages: Math.ceil(total / limit),
+      customers: facet.rows || [],
+      totalPages: Math.ceil(totals.customers / limit),
       currentPage: page,
-      total
+      total: totals.customers,
+      pagination: paginationMetadata(page, limit, totals.customers),
+      summary: { customers: totals.customers, active: totals.active, purchases: totals.purchases, spent: round2(totals.spent), averageTicket: totals.purchases ? round2(totals.spent / totals.purchases) : 0 },
     });
   } catch (error) {
     console.error("Error fetching customers:", error);
@@ -91,69 +111,14 @@ router.get("/phone/:phone", async (req, res) => {
 });
 
 // POST /api/customers/:id/recalculate - Recalculate customer statistics
-// POST /api/customers/:id/recalculate - Recalculate customer statistics
 router.post("/:id/recalculate", async (req, res) => {
   try {
     if (req.user.role !== "admin") return res.status(403).json({ error: "Administrator access required" });
-    const customerId = req.params.id;
-    
-    // FIX: Only get COMPLETED sales (exclude voided and corrected sales)
-    const sales = await Sale.find({ 
-      customerId: customerId,
-      status: { $in: ["completed", "pending", undefined] } // Include completed, pending, or sales without status
-    }).sort({ createdAt: 1 });
-    
-    // FIX: Also filter out voided sales manually for safety
-    const validSales = sales.filter(sale => 
-      sale.status !== "voided" && sale.status !== "corrected"
-    );
-    
-    if (validSales.length === 0) {
-      // If no valid sales, reset the customer stats
-      const updatedCustomer = await Customer.findByIdAndUpdate(
-        customerId,
-        {
-          totalPurchases: 0,
-          totalSpent: 0,
-          firstPurchaseDate: null,
-          lastPurchaseDate: null,
-        },
-        { returnDocument: "after" }
-      );
-      
-      return res.json(updatedCustomer);
-    }
-    
-    // Recalculate totals from VALID sales only
-    const totalPurchases = validSales.length;
-    const totalSpent = validSales.reduce((sum, sale) => sum + sale.total, 0);
-    const firstPurchaseDate = validSales[0].createdAt;
-    const lastPurchaseDate = validSales[validSales.length - 1].createdAt;
-
-    // Update customer
-    const updatedCustomer = await Customer.findByIdAndUpdate(
-      customerId,
-      {
-        totalPurchases,
-        totalSpent,
-        firstPurchaseDate,
-        lastPurchaseDate,
-      },
-      { returnDocument: "after" }
-    );
-
-    if (!updatedCustomer) {
-      return res.status(404).json({ error: "Customer not found" });
-    }
-
-    res.json(updatedCustomer);
+    const customer = await recalculateCustomerStats(req.params.id);
+    if (!customer) return res.status(404).json({ error: "Customer not found" });
+    res.json(customer);
   } catch (error) {
     console.error("Error recalculating customer stats:", error);
-    
-    if (error.name === "CastError") {
-      return res.status(400).json({ error: "Invalid customer ID" });
-    }
-    
     res.status(500).json({ error: "Failed to recalculate customer statistics" });
   }
 });

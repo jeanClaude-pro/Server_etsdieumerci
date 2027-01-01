@@ -881,3 +881,36 @@ test("the closing always shows the amounts of the reports, whatever happens to t
   const day2 = await detail(second);
   assert.deepEqual([day2.report.openingCash, day2.report.totalEntries, day2.reported.discrepancyUSD, day2.reported.outcome], [500, 0, 0, "balanced"]);
 });
+
+test("not carried over, the next day starts at zero, and the reports say who decided it", async () => {
+  await entry(500);
+  const id = ok(await submit(cash(500)), 201).closing.id;
+  app.at(D2, "09:00");
+  const opening = async (day = D2) => {
+    const [report, drawer] = [await summary(`date=${day}`), await position(`date=${day}`)];
+    assert.deepEqual(drawer.opening, report.opening);
+    return { state: report.opening.state, by: report.opening.by, closingDate: report.opening.closingDate, cash: [report.openingCash, drawer.openingCash], netCash: report.netCash, known: drawer.openingKnown };
+  };
+  assert.deepEqual(await opening(), { state: "waiting", by: null, closingDate: D1, cash: [0, 0], netCash: 0, known: false }, "counted nowhere before the decision");
+  ok(await act(id, "validate", { cash: "taken", note: "Versé à la banque" }));
+  const zero = { state: "not_carried", by: "patron", closingDate: D1, cash: [0, 0], netCash: 0, known: true };
+  assert.deepEqual(await opening(), zero);
+  await entry(40, { date: D2 });
+  assert.equal((await opening()).netCash, 40, "only the money of the day");
+  // Changed his mind: carried over after all, then it is the starting cash.
+  ok(await act(id, "carry-forward"));
+  assert.deepEqual(await opening(), { state: "carried", by: null, closingDate: D1, cash: [500, 500], netCash: 540, known: true });
+});
+
+test("a rejected closing opens no day; put aside for later, the day between starts at zero", async () => {
+  await entry(200);
+  const id = ok(await submit(cash(150)), 201).closing.id;
+  ok(await act(id, "reject", { reason: "Comptage à refaire" }));
+  app.at(D2, "09:00");
+  const state = async (day) => (await summary(`date=${day}`)).opening;
+  assert.deepEqual([(await state(D2)).state, (await state(D2)).by, (await summary(`date=${D2}`)).openingCash], ["rejected", "patron", 0]);
+  ok(await app.api("POST", `/cash-closings/${id}/resubmit`, cash(200), cashier));
+  ok(await act(id, "validate", { cash: "carry", destinationDate: D3 }));
+  assert.deepEqual([(await state(D2)).state, (await state(D2)).destinationDate, (await summary(`date=${D2}`)).openingCash], ["put_aside", D3, 0]);
+  assert.deepEqual([(await state(D3)).state, (await summary(`date=${D3}`)).openingCash], ["carried", 200]);
+});

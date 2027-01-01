@@ -2,6 +2,7 @@
 // gone out yet, and those that went out today. A payment confirmed at the cash
 // desk appears at once.
 const Sale = require("../models/Sale");
+const { VALID_SALE_MATCH } = require("./profitPipeline");
 const { businessDateStart, currentBusinessDate } = require("./queryHelpers");
 
 const LIST_LIMIT = 15;
@@ -10,7 +11,7 @@ const FIELDS = "saleId saleNumber customer.name total items.quantity createdAt r
   "+receiptVerification.approvedBy +receiptVerification.exitVerification.verifiedBy";
 
 function boardFilters(dayStart) {
-  const valid = { type: "sale", status: { $in: ["completed", "pending"] }, "receiptVerification.invalidatedAt": null };
+  const valid = { ...VALID_SALE_MATCH, "receiptVerification.invalidatedAt": null };
   const since = { $gte: dayStart };
   return {
     waiting: { ...valid, "receiptVerification.approvedAt": since, "receiptVerification.paymentStatus": "approved", "receiptVerification.exitVerification.verified": { $ne: true } },

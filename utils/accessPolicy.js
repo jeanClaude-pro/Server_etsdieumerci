@@ -123,6 +123,12 @@ function requireAction(path, action) {
   return (req, res, next) => (canDo(req.user, path, action) ? next() : refuse(res, { reason: "action_access", pages: [path], action }));
 }
 
+/** Entries and expenses: the papers are scanned by the cashier supervisor, nobody else. */
+function requireCashDesk(req, res, next) {
+  if (req.user?.role === "cashier_supervisor") return next();
+  return refuse(res, { reason: "role" });
+}
+
 function requireAdmin(req, res, next) {
   if (req.user?.role === "admin") return next();
   res.locals.accessDenied = { reason: "admin_required" };
@@ -140,5 +146,6 @@ module.exports = {
   parseAccess,
   requireAction,
   requireAdmin,
+  requireCashDesk,
   requirePageAccess,
 };

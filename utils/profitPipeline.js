@@ -5,11 +5,13 @@
 //   trésorerie nette = (ventes + entrées) − dépenses validées
 // (see utils/financialCalculations.js). Amounts are in USD.
 
-// Completed (and legacy pending) sales; voided / corrected / refunded rows
-// are never revenue. Same definition as the analytics summary.
+// The only sales that count, in every total of the application: the completed
+// ones. Pending, voided, corrected and refunded rows are listed, never counted.
+// An edit accepted by an administrator rewrites the sale itself, so its last
+// version is what counts; while it waits, the sale counts as it was.
 const VALID_SALE_MATCH = Object.freeze({
   type: "sale",
-  status: { $in: ["completed", "pending"] },
+  status: "completed",
 });
 
 /** One document per sold line with its revenue (USD) and quantity. */

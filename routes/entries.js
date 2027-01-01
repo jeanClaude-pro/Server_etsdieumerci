@@ -4,7 +4,11 @@ const mongoose = require("mongoose");
 const Entry = require("../models/Entry");
 const User = require("../models/User");
 const authMiddleware = require("../middleware/auth");
-const { requirePageAccess } = require("../utils/accessPolicy");
+const { rateLimit } = require("express-rate-limit");
+const { requireAction, requireCashDesk, requirePageAccess } = require("../utils/accessPolicy");
+const receipts = require("../utils/entryReceipts");
+const { ENTRY_SUMMARY, amountTotals, dailyTotals } = require("../utils/recordTotals");
+const { round2 } = require("../utils/profitPipeline");
 const { enqueueNotification } = require("../utils/notifications/service");
 const { limitHistoryToToday, limitRecordToToday } = require("../utils/historyScope");
 const { requestKeyOf, withoutRequestKey } = require("../utils/requestKey");
@@ -21,29 +25,6 @@ const {
 // ==================== TIME FRAME HELPER FUNCTIONS ====================
 
 /**
- * Parse date string and set appropriate time boundaries
- * @param {string} dateStr - Date in YYYY-MM-DD format
- * @param {boolean} isEndDate - If true, sets to end of day (23:59:59.999)
- * @returns {Date} Parsed date object
- */
-function parseDate(dateStr, isEndDate = false) {
-  if (!dateStr) return null;
-  
-  const date = new Date(dateStr);
-  if (isNaN(date.getTime())) {
-    throw new Error(`Invalid date format: ${dateStr}. Use YYYY-MM-DD format.`);
-  }
-  
-  if (isEndDate) {
-    date.setHours(23, 59, 59, 999);
-  } else {
-    date.setHours(0, 0, 0, 0);
-  }
-  
-  return date;
-}
-
-/**
  * Build date range filter based on timeframe parameters
  * Follows priority: custom range > specific day > month > year > today
  * @param {Object} query - Request query parameters
@@ -51,99 +32,6 @@ function parseDate(dateStr, isEndDate = false) {
  */
 function buildTimeframeFilter(query) {
   return buildBusinessTimeframeFilter(query);
-  /* legacy implementation retained below for reference during rollout */
-  const { from, to, date, year, month } = query;
-  
-  // Priority 1: Custom date range (from and to)
-  if (from || to) {
-    const startDate = from ? parseDate(from, false) : new Date(0); // Beginning of time
-    const endDate = to ? parseDate(to, true) : new Date(); // Current date/time
-    
-    if (from && to && startDate > endDate) {
-      throw new Error("Start date (from) must be before or equal to end date (to)");
-    }
-    
-    return {
-      createdAt: {
-        $gte: startDate,
-        $lte: endDate
-      }
-    };
-  }
-  
-  // Priority 2: Specific day
-  if (date) {
-    const dayDate = parseDate(date, false);
-    const startDate = new Date(dayDate);
-    const endDate = new Date(dayDate);
-    endDate.setHours(23, 59, 59, 999);
-    
-    return {
-      createdAt: {
-        $gte: startDate,
-        $lte: endDate
-      }
-    };
-  }
-  
-  // Priority 3: Specific month
-  if (year && month) {
-    const yearNum = parseInt(year, 10);
-    const monthNum = parseInt(month, 10) - 1; // JS months are 0-indexed
-    
-    if (isNaN(yearNum) || yearNum < 2000 || yearNum > 2100) {
-      throw new Error(`Invalid year: ${year}. Must be between 2000-2100.`);
-    }
-    
-    if (isNaN(monthNum) || monthNum < 0 || monthNum > 11) {
-      throw new Error(`Invalid month: ${month}. Must be between 01-12.`);
-    }
-    
-    const startDate = new Date(yearNum, monthNum, 1);
-    const endDate = new Date(yearNum, monthNum + 1, 0); // Last day of month
-    endDate.setHours(23, 59, 59, 999);
-    
-    return {
-      createdAt: {
-        $gte: startDate,
-        $lte: endDate
-      }
-    };
-  }
-  
-  // Priority 4: Full year
-  if (year) {
-    const yearNum = parseInt(year, 10);
-    
-    if (isNaN(yearNum) || yearNum < 2000 || yearNum > 2100) {
-      throw new Error(`Invalid year: ${year}. Must be between 2000-2100.`);
-    }
-    
-    const startDate = new Date(yearNum, 0, 1); // Jan 1
-    const endDate = new Date(yearNum, 11, 31); // Dec 31
-    endDate.setHours(23, 59, 59, 999);
-    
-    return {
-      createdAt: {
-        $gte: startDate,
-        $lte: endDate
-      }
-    };
-  }
-  
-  // Priority 5: Default to today
-  const today = new Date();
-  const startDate = new Date(today);
-  startDate.setHours(0, 0, 0, 0);
-  const endDate = new Date(today);
-  endDate.setHours(23, 59, 59, 999);
-  
-  return {
-    createdAt: {
-      $gte: startDate,
-      $lte: endDate
-    }
-  };
 }
 
 /**
@@ -234,6 +122,9 @@ router.get("/", authMiddleware, requirePageAccess("/entry", "/entryhistory"), li
       filter.status = "active";
     }
     
+    // Those modified since their recording, on every page.
+    if (req.query.edited === "1") filter["editHistory.0"] = { $exists: true };
+
     // 3. Apply category filter if provided
     if (category) {
       filter.category = category;
@@ -278,29 +169,7 @@ router.get("/", authMiddleware, requirePageAccess("/entry", "/entryhistory"), li
       Entry.countDocuments(filter),
       Entry.aggregate([
         { $match: filter },
-        {
-          $facet: {
-            totals: [{
-              $group: {
-                _id: null,
-                totalAmount: { $sum: "$amount" },
-                activeCount: { $sum: { $cond: [{ $eq: ["$status", "active"] }, 1, 0] } },
-                activeAmount: { $sum: { $cond: [{ $eq: ["$status", "active"] }, "$amount", 0] } },
-                deletedCount: { $sum: { $cond: [{ $eq: ["$status", "deleted"] }, 1, 0] } },
-                deletedAmount: { $sum: { $cond: [{ $eq: ["$status", "deleted"] }, "$amount", 0] } },
-              },
-            }],
-            categories: [{
-              $group: { _id: "$category", count: { $sum: 1 }, amount: { $sum: "$amount" } },
-            }],
-            sources: [{
-              $group: { _id: "$source", count: { $sum: 1 }, amount: { $sum: "$amount" } },
-            }],
-            paymentMethods: [{
-              $group: { _id: "$paymentMethod", count: { $sum: 1 }, amount: { $sum: "$amount" } },
-            }],
-          },
-        },
+        ENTRY_SUMMARY,
       ]),
     ]);
 
@@ -311,7 +180,6 @@ router.get("/", authMiddleware, requirePageAccess("/entry", "/entryhistory"), li
     const facet = summaryResult[0] || {};
     const totals = {
       ...(facet.totals?.[0] || {
-      totalAmount: 0,
       activeCount: 0,
       activeAmount: 0,
       deletedCount: 0,
@@ -341,14 +209,15 @@ router.get("/", authMiddleware, requirePageAccess("/entry", "/entryhistory"), li
       },
       summary: {
         totalRecords: total,
-        totalAmount: totals.totalAmount,
+        // Deleted and replaced entries are listed, never counted.
+        totalAmount: round2(totals.activeAmount),
         active: {
           count: totals.activeCount,
-          amount: totals.activeAmount
+          amount: round2(totals.activeAmount)
         },
         deleted: {
           count: totals.deletedCount,
-          amount: totals.deletedAmount
+          amount: round2(totals.deletedAmount)
         },
         categories: totals.categories,
         sources: totals.sources,
@@ -456,25 +325,29 @@ router.post("/", authMiddleware, requirePageAccess("/entry"), async (req, res) =
       receivedFrom: sender,
       createdBy: req.user.userId
     };
+    // The answer carries the code of the two papers, printed at once.
+    const answer = (entry, code) => ({ ...withoutRequestKey(entry), receiptToken: code });
+    const again = async (entry) => answer(entry, (await receipts.codeOf(entry._id).catch(() => null))?.code ?? null);
 
     const requestKey = requestKeyOf(req);
     // An answer lost on the way: the money received is recorded once.
     const recorded = () => Entry.findOne({ createdBy: entryData.createdBy, requestKey });
     const previous = requestKey ? await recorded() : null;
-    if (previous) return res.status(200).json(previous);
+    if (previous) return res.status(200).json(await again(previous));
 
     if (!(await usesCurrentRate(amountSnapshot.exchangeRate))) return res.status(409).json(RATE_CHANGED);
 
+    const { code, reception } = receipts.newReception();
     let savedEntry;
     try {
-      savedEntry = await new Entry({ ...entryData, ...(requestKey ? { requestKey } : {}) }).save();
+      savedEntry = await new Entry({ ...entryData, reception, ...(requestKey ? { requestKey } : {}) }).save();
     } catch (saveError) {
       const winner = saveError?.code === 11000 && requestKey ? await recorded() : null;
       if (!winner) throw saveError;
-      return res.status(200).json(winner);
+      return res.status(200).json(await again(winner));
     }
 
-    return res.status(201).json(withoutRequestKey(savedEntry));
+    return res.status(201).json(answer(savedEntry, code));
   } catch (error) {
     if (error?.status === 400) return res.status(400).json({ error: error.message });
     console.error("Error creating entry:", error);
@@ -483,6 +356,51 @@ router.post("/", authMiddleware, requirePageAccess("/entry"), async (req, res) =
       return res.status(400).json({ error: errors.join(", ") });
     }
     return res.status(500).json({ error: "Failed to create entry" });
+  }
+});
+
+/** ---------- ENTRY RECEIPT: TWO PAPERS, ONE SCAN ---------- */
+function receiptFailure(res, error) {
+  if (error instanceof receipts.EntryReceiptError) {
+    const { resourceId, ...extra } = error.extra;
+    res.locals.audit = { ...(resourceId ? { resourceId } : {}), summary: { refused: error.code } };
+    return res.status(error.status).json({ code: error.code, error: error.message, message: error.message, ...extra });
+  }
+  if (error?.name === "CastError") return res.status(400).json({ error: "Invalid entry ID" });
+  if (error?.status === 400) return res.status(400).json({ code: "INVALID_KEY", error: error.message, message: error.message });
+  console.error("Entry receipt error:", error?.name || "Error");
+  return res.status(500).json({ error: "Échec de l'opération sur le reçu", message: "Échec de l'opération sur le reçu" });
+}
+
+const receptionScanLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => String(req.user._id),
+  message: { code: "TOO_MANY_ATTEMPTS", message: "Too many requests. Please try again later." },
+});
+
+// The cashier supervisor scans one of the papers: the money is in the caisse.
+router.post("/reception/scan", authMiddleware, requireAction("/payment-approval", "expenses"), requireCashDesk, receptionScanLimiter, async (req, res) => {
+  try {
+    const entry = await receipts.confirmReception(req.user, req.body?.token, requestKeyOf(req));
+    res.locals.audit = { resourceId: String(entry._id), summary: { entryId: entry.entryId } };
+    res.json({ success: true, entry: receipts.publicEntry(entry), receivedAt: entry.reception.receivedAt, receivedByName: entry.reception.receivedByName });
+  } catch (error) {
+    receiptFailure(res, error);
+  }
+});
+
+// Another copy, from the history. The code stays the same: one scan, whatever the copies.
+router.post("/:id/receipt", authMiddleware, requirePageAccess("/entry", "/entryhistory"), limitRecordToToday(Entry), async (req, res) => {
+  try {
+    const { entry, code } = await receipts.codeOf(req.params.id);
+    res.locals.audit = { resourceId: String(entry._id), summary: { entryId: entry.entryId } };
+    res.set("Cache-Control", "no-store");
+    res.json({ success: true, receiptToken: code });
+  } catch (error) {
+    receiptFailure(res, error);
   }
 });
 
@@ -666,6 +584,7 @@ router.put("/:id", authMiddleware, requirePageAccess("/entry", "/entryhistory"),
      .populate("editHistory.editedBy", "username");
 
     if (updatedEntry) {
+      await receipts.replaceAfterEdit(id, [...changes.keys()]);
       void enqueueNotification("cash.entry_corrected", {
         resourceId: updatedEntry._id,
         occurrence: String(new Date(updatedEntry.updatedAt || Date.now()).getTime()),
@@ -810,57 +729,19 @@ router.get("/stats/daily", authMiddleware, requirePageAccess("/entry", "/entryhi
     const startOfDay = createdAt.$gte;
     const endOfDay = createdAt.$lte;
 
-    const dailyEntries = await Entry.aggregate([
-      {
-        $match: {
-          createdAt: { $gte: startOfDay, $lte: endOfDay },
-          status: "active",
-          ...EXTERNAL_ENTRY_MATCH
-        },
-      },
-      {
-        $group: {
-          _id: null,
-          totalEntries: { $sum: 1 },
-          totalAmount: { $sum: "$amount" },
-          // Group by category
-          categories: {
-            $push: {
-              category: "$category",
-              amount: "$amount"
-            }
-          }
-        },
-      },
+    const match = { createdAt: { $gte: startOfDay, $lte: endOfDay }, status: "active", ...EXTERNAL_ENTRY_MATCH };
+    const [[facet = {}], entries] = await Promise.all([
+      Entry.aggregate([{ $match: match }, ENTRY_SUMMARY]),
+      Entry.find(match).populate("createdBy", "username email").sort({ createdAt: -1 }).lean(),
     ]);
-
-    const entries = await Entry.find({
-      createdAt: { $gte: startOfDay, $lte: endOfDay },
-      status: "active",
-      ...EXTERNAL_ENTRY_MATCH
-    })
-    .populate("createdBy", "username email")
-    .sort({ createdAt: -1 })
-    .lean();
-
-    // Calculate category breakdown
-    const categoryBreakdown = {};
-    if (dailyEntries[0]?.categories) {
-      dailyEntries[0].categories.forEach(item => {
-        categoryBreakdown[item.category] = (categoryBreakdown[item.category] || 0) + item.amount;
-      });
-    }
-
-    // Calculate payment method breakdown
-    const paymentMethodBreakdown = entries.reduce((acc, entry) => {
-      acc[entry.paymentMethod] = (acc[entry.paymentMethod] || 0) + entry.amount;
-      return acc;
-    }, {});
+    const amountsBy = (rows) => Object.fromEntries((rows || []).map((row) => [row._id, round2(row.amount)]));
+    const categoryBreakdown = amountsBy(facet.categories);
+    const paymentMethodBreakdown = amountsBy(facet.paymentMethods);
 
     res.json({
       date: new Date(startOfDay.getTime() + 2 * 60 * 60 * 1000).toISOString().split("T")[0],
-      totalEntries: dailyEntries[0]?.totalEntries || 0,
-      totalAmount: dailyEntries[0]?.totalAmount || 0,
+      totalEntries: facet.totals?.[0]?.activeCount || 0,
+      totalAmount: round2(facet.totals?.[0]?.activeAmount),
       categoryBreakdown,
       paymentMethodBreakdown,
       entries,
@@ -942,24 +823,7 @@ router.get("/stats/summary", authMiddleware, requirePageAccess("/entry", "/entry
       { $sort: { totalAmount: -1 } }
     ]);
 
-    // Get daily breakdown for the timeframe
-    const dailyBreakdown = await Entry.aggregate([
-      { $match: timeframeFilter },
-      {
-        $group: {
-          _id: {
-            year: { $year: "$createdAt" },
-            month: { $month: "$createdAt" },
-            day: { $dayOfMonth: "$createdAt" }
-          },
-          date: { $first: "$createdAt" },
-          count: { $sum: 1 },
-          totalAmount: { $sum: "$amount" }
-        }
-      },
-      { $sort: { "_id.year": 1, "_id.month": 1, "_id.day": 1 } },
-      { $limit: 30 } // Limit to last 30 days
-    ]);
+    const dailyBreakdown = await Entry.aggregate(dailyTotals(timeframeFilter));
 
     // Get top entries
     const topEntries = await Entry.find(timeframeFilter)
@@ -984,13 +848,6 @@ router.get("/stats/summary", authMiddleware, requirePageAccess("/entry", "/entry
       { $limit: 10 }
     ]);
 
-    // Format the daily breakdown
-    const formattedDailyBreakdown = dailyBreakdown.map(day => ({
-      date: day.date.toISOString().split('T')[0],
-      count: day.count,
-      totalAmount: day.totalAmount
-    }));
-
     res.json({
       timeframe: {
         description: getTimeframeDescription(req.query),
@@ -1007,7 +864,7 @@ router.get("/stats/summary", authMiddleware, requirePageAccess("/entry", "/entry
       categories: categoryStats,
       sources: sourceStats,
       paymentMethods: paymentMethodStats,
-      dailyBreakdown: formattedDailyBreakdown,
+      dailyBreakdown,
       topEntries: topEntries,
       frequentSources: frequentSources
     });
@@ -1042,7 +899,7 @@ router.get("/category/:category", authMiddleware, requirePageAccess("/entry", "/
       .sort({ createdAt: -1 })
       .lean();
 
-    const totalAmount = entries.reduce((sum, entry) => sum + entry.amount, 0);
+    const totals = await amountTotals(Entry, timeframeFilter);
 
     res.json({
       success: true,
@@ -1050,8 +907,8 @@ router.get("/category/:category", authMiddleware, requirePageAccess("/entry", "/
       timeframe: getTimeframeDescription(req.query),
       summary: {
         count: entries.length,
-        totalAmount: totalAmount,
-        averageAmount: entries.length > 0 ? totalAmount / entries.length : 0
+        totalAmount: totals.totalAmount,
+        averageAmount: totals.averageAmount
       },
       entries: entries
     });
@@ -1086,7 +943,7 @@ router.get("/source/:source", authMiddleware, requirePageAccess("/entry", "/entr
       .sort({ createdAt: -1 })
       .lean();
 
-    const totalAmount = entries.reduce((sum, entry) => sum + entry.amount, 0);
+    const totals = await amountTotals(Entry, timeframeFilter);
 
     res.json({
       success: true,
@@ -1094,8 +951,8 @@ router.get("/source/:source", authMiddleware, requirePageAccess("/entry", "/entr
       timeframe: getTimeframeDescription(req.query),
       summary: {
         count: entries.length,
-        totalAmount: totalAmount,
-        averageAmount: entries.length > 0 ? totalAmount / entries.length : 0
+        totalAmount: totals.totalAmount,
+        averageAmount: totals.averageAmount
       },
       entries: entries
     });
@@ -1130,7 +987,7 @@ router.get("/payment/:method", authMiddleware, requirePageAccess("/entry", "/ent
       .sort({ createdAt: -1 })
       .lean();
 
-    const totalAmount = entries.reduce((sum, entry) => sum + entry.amount, 0);
+    const totals = await amountTotals(Entry, timeframeFilter);
 
     res.json({
       success: true,
@@ -1138,8 +995,8 @@ router.get("/payment/:method", authMiddleware, requirePageAccess("/entry", "/ent
       timeframe: getTimeframeDescription(req.query),
       summary: {
         count: entries.length,
-        totalAmount: totalAmount,
-        averageAmount: entries.length > 0 ? totalAmount / entries.length : 0
+        totalAmount: totals.totalAmount,
+        averageAmount: totals.averageAmount
       },
       entries: entries
     });
@@ -1164,7 +1021,7 @@ router.get("/user/me", authMiddleware, requirePageAccess("/entry", "/entryhistor
     }
 
     // Add user filter
-    timeframeFilter.createdBy = req.user.userId;
+    timeframeFilter.createdBy = new mongoose.Types.ObjectId(String(req.user.userId));
     Object.assign(timeframeFilter, { status: "active" }, EXTERNAL_ENTRY_MATCH);
 
     const entries = await Entry.find(timeframeFilter)
@@ -1172,7 +1029,7 @@ router.get("/user/me", authMiddleware, requirePageAccess("/entry", "/entryhistor
       .sort({ createdAt: -1 })
       .lean();
 
-    const totalAmount = entries.reduce((sum, entry) => sum + entry.amount, 0);
+    const totals = await amountTotals(Entry, timeframeFilter);
 
     res.json({
       success: true,
@@ -1180,8 +1037,8 @@ router.get("/user/me", authMiddleware, requirePageAccess("/entry", "/entryhistor
       timeframe: getTimeframeDescription(req.query),
       summary: {
         count: entries.length,
-        totalAmount: totalAmount,
-        averageAmount: entries.length > 0 ? totalAmount / entries.length : 0
+        totalAmount: totals.totalAmount,
+        averageAmount: totals.averageAmount
       },
       entries: entries
     });

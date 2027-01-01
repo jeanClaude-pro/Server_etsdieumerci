@@ -86,6 +86,22 @@ const entrySchema = new mongoose.Schema({
     enum: ["active", "deleted", "reversed"],
     default: "active"
   },
+  // The two papers of this entry and the scan that says its money is in the
+  // caisse (utils/entryReceipts.js). Absent on entries recorded before it, and on
+  // the starting cash. Set by the server only.
+  reception: {
+    type: new mongoose.Schema({
+      status: { type: String, enum: ["pending", "received"], required: true },
+      codeHash: { type: String, required: true, select: false },
+      codeCiphertext: { type: String, required: true, select: false },
+      formerHashes: { type: [String], default: undefined, select: false },
+      receivedAt: { type: Date, default: null },
+      receivedByName: { type: String, default: "" },
+      receivedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null, select: false },
+      scanKey: { type: String, default: undefined, select: false },
+    }, { _id: false }),
+    default: undefined,
+  },
   // Creator info
   createdBy: {
     type: mongoose.Schema.Types.ObjectId,
@@ -139,6 +155,7 @@ entrySchema.index({ status: 1, createdAt: -1 });
 entrySchema.index({ paymentMethod: 1, createdAt: -1 });
 entrySchema.index({ category: 1, createdAt: -1 });
 entrySchema.index({ createdBy: 1, requestKey: 1 }, { unique: true, name: "one_entry_per_request", partialFilterExpression: { requestKey: { $type: "string" } } });
+entrySchema.index({ "reception.codeHash": 1 }, { unique: true, name: "one_entry_per_code", partialFilterExpression: { "reception.codeHash": { $type: "string" } } });
 // A closing is posted once per currency (and once more per adjustment)…
 entrySchema.index(
   { "carryForward.closing": 1, enteredCurrency: 1, "carryForward.sequence": 1 },
@@ -150,5 +167,13 @@ entrySchema.index(
   { "carryForward.destinationBusinessDate": 1 },
   { name: "opening_by_day", partialFilterExpression: { classification: CARRY_FORWARD } }
 );
+
+// A new record still holds what the queries never select: its code stays here.
+const hideSecrets = (_document, record) => {
+  if (record.reception) for (const key of ["codeHash", "codeCiphertext", "formerHashes", "receivedBy", "scanKey"]) delete record.reception[key];
+  return record;
+};
+entrySchema.set("toJSON", { transform: hideSecrets });
+entrySchema.set("toObject", { transform: hideSecrets });
 
 module.exports = mongoose.model("Entry", entrySchema);

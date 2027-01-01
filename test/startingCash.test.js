@@ -46,6 +46,7 @@ function store(t, { entries = [], closings = [] }) {
   for (const Model of [Sale, Expense, Loan, Creditor]) t.mock.method(Model, "aggregate", () => query(() => []));
   t.mock.method(Entry, "aggregate", (pipeline) => query(() => aggregate(entries, pipeline)));
   t.mock.method(Entry, "find", (filter) => query(() => found(entries, filter)));
+  t.mock.method(Entry, "findOne", (filter) => query(() => copy(found(entries, filter)[0])));
   t.mock.method(Entry, "countDocuments", (filter) => query(() => found(entries, filter).length));
   t.mock.method(Entry, "exists", (filter) => query(() => copy(found(entries, filter)[0])));
   t.mock.method(Entry, "create", async (docs) => docs.map((doc) => { const row = { _id: new mongoose.Types.ObjectId(), status: "active", ...doc }; entries.push(row); return row; }));
